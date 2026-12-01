@@ -325,7 +325,7 @@ class ExpenseTrackerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Expense Tracker',
+      title: 'Offline expense tracker',
       theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true),
       home: const HomePage(),
       debugShowCheckedModeBanner: false,
