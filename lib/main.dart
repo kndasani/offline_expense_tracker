@@ -4,8 +4,60 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:intl/intl.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
+
+class CurrencyConfig {
+  final String code;
+  final String name;
+  final String symbol;
+  final String locale;
+  final int decimalDigits;
+
+  const CurrencyConfig({
+    required this.code,
+    required this.name,
+    required this.symbol,
+    required this.locale,
+    this.decimalDigits = 2,
+  });
+}
+
+class CurrencyFormatter {
+  static const String defaultCode = 'INR';
+
+  static const List<CurrencyConfig> supportedCurrencies = [
+    CurrencyConfig(code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en_IN', decimalDigits: 2),
+    CurrencyConfig(code: 'USD', name: 'US Dollar', symbol: r'$', locale: 'en_US', decimalDigits: 2),
+    CurrencyConfig(code: 'EUR', name: 'Euro', symbol: '€', locale: 'de_DE', decimalDigits: 2),
+    CurrencyConfig(code: 'GBP', name: 'British Pound', symbol: '£', locale: 'en_GB', decimalDigits: 2),
+    CurrencyConfig(code: 'AED', name: 'UAE Dirham', symbol: 'AED ', locale: 'en_AE', decimalDigits: 2),
+    CurrencyConfig(code: 'SGD', name: 'Singapore Dollar', symbol: r'S$', locale: 'en_SG', decimalDigits: 2),
+    CurrencyConfig(code: 'AUD', name: 'Australian Dollar', symbol: r'A$', locale: 'en_AU', decimalDigits: 2),
+    CurrencyConfig(code: 'CAD', name: 'Canadian Dollar', symbol: r'CA$', locale: 'en_CA', decimalDigits: 2),
+    CurrencyConfig(code: 'JPY', name: 'Japanese Yen', symbol: '¥', locale: 'ja_JP', decimalDigits: 0),
+  ];
+
+  static CurrencyConfig getConfig(String code) {
+    return supportedCurrencies.firstWhere(
+      (c) => c.code == code,
+      orElse: () => supportedCurrencies.first,
+    );
+  }
+
+  static String format(double amount, String currencyCode, {int? decimals}) {
+    final config = getConfig(currencyCode);
+    final int fractionDigits = decimals ?? config.decimalDigits;
+    final formatter = NumberFormat.currency(
+      locale: config.locale,
+      name: config.code,
+      symbol: config.symbol,
+      decimalDigits: fractionDigits,
+    );
+    return formatter.format(amount).trim();
+  }
+}
 
 class ParsedSms {
   final double amount;
@@ -23,7 +75,7 @@ class ParsedSms {
 
 class SmsParser {
   static final RegExp _amountRegex = RegExp(
-    r"(?:rs\.?|inr|₹)\s*(\d+(?:,\d+)*(?:\.\d+)?)",
+    r"(?:rs\.?|inr|₹|usd|\$|eur|€|gbp|£|aed|sgd)\s*(\d+(?:,\d+)*(?:\.\d+)?)",
     caseSensitive: false,
   );
 
@@ -220,7 +272,9 @@ Future<void> backgroundSyncAndNotify() async {
   final ReportSettings settings = await DBHelper.getReportSettings();
   if (!settings.enabled) return;
 
-  // Always refresh SMS inbox first so the report reflects the latest state
+  final String currencyCode = await DBHelper.getCurrency();
+
+  // Refresh SMS inbox first so the report reflects the latest state
   await SmsParser.syncInboxToDb(count: 1000);
 
   final DateTime now = DateTime.now();
@@ -265,8 +319,10 @@ Future<void> backgroundSyncAndNotify() async {
     periodLabel = 'this month';
   }
 
-  final String investSuffix = totalInvested > 0 ? ' | Invested: ₹${totalInvested.toStringAsFixed(0)}' : '';
-  final String body = 'Total spent $periodLabel: ₹${totalSpent.toStringAsFixed(0)}$investSuffix';
+  final String formattedSpent = CurrencyFormatter.format(totalSpent, currencyCode, decimals: 0);
+  final String formattedInvested = CurrencyFormatter.format(totalInvested, currencyCode, decimals: 0);
+  final String investSuffix = totalInvested > 0 ? ' | Invested: $formattedInvested' : '';
+  final String body = 'Total spent $periodLabel: $formattedSpent$investSuffix';
 
   const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
     'expense_reports',
@@ -281,7 +337,6 @@ Future<void> backgroundSyncAndNotify() async {
     const NotificationDetails(android: androidDetails),
   );
 
-  // Schedule the next run
   await ReportScheduler.applySchedule(settings, afterTrigger: true);
 }
 
@@ -380,6 +435,26 @@ class DBHelper {
       },
     );
     return _db!;
+  }
+
+  static Future<void> saveCurrency(String code) async {
+    final dbClient = await db;
+    await dbClient.insert(
+      'settings',
+      {'key': 'currency_code', 'value': code},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<String> getCurrency() async {
+    final dbClient = await db;
+    final maps = await dbClient.query(
+      'settings',
+      where: 'key = ?',
+      whereArgs: ['currency_code'],
+    );
+    if (maps.isEmpty) return CurrencyFormatter.defaultCode;
+    return (maps.first['value'] as String?) ?? CurrencyFormatter.defaultCode;
   }
 
   static Future<void> saveReportSettings(ReportSettings settings) async {
@@ -501,6 +576,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isSyncing = false;
   DateTime? _lastSyncTime;
   List<Expense> _expenses = [];
+  String _currencyCode = CurrencyFormatter.defaultCode;
   ReportSettings _reportSettings = const ReportSettings(
     enabled: false,
     frequency: 'daily',
@@ -524,7 +600,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Avoid immediate re-scan if a system permission dialog just closed
       if (_lastSyncTime != null && DateTime.now().difference(_lastSyncTime!).inSeconds < 4) {
         return;
       }
@@ -533,6 +608,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _initAndSync() async {
+    _currencyCode = await DBHelper.getCurrency();
     _reportSettings = await DBHelper.getReportSettings();
     await _reloadFromDb();
     await _syncSms(requestPermission: true);
@@ -568,6 +644,69 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _isSyncing = false;
       if (mounted) setState(() {});
     }
+  }
+
+  Future<void> _openCurrencySheet() async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 16, bottom: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                  child: Text(
+                    'Select Currency & Number Format',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: CurrencyFormatter.supportedCurrencies.length,
+                    itemBuilder: (context, index) {
+                      final item = CurrencyFormatter.supportedCurrencies[index];
+                      final bool isSelected = item.code == _currencyCode;
+                      final String sample = CurrencyFormatter.format(123456.78, item.code);
+
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: isSelected ? Colors.teal : Colors.grey.shade200,
+                          foregroundColor: isSelected ? Colors.white : Colors.black87,
+                          child: Text(
+                            item.symbol.trim(),
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        title: Text('${item.code} - ${item.name}'),
+                        subtitle: Text('Format preview: $sample'),
+                        trailing: isSelected
+                            ? const Icon(Icons.check_circle, color: Colors.teal)
+                            : null,
+                        onTap: () async {
+                          await DBHelper.saveCurrency(item.code);
+                          if (!mounted) return;
+                          setState(() => _currencyCode = item.code);
+                          Navigator.pop(sheetContext);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _openReportSettingsSheet() async {
@@ -783,6 +922,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   builder: (_) => FilteredTransactionsPage(
                     filterKey: key,
                     isMonthly: isMonthly,
+                    currencyCode: _currencyCode,
                   ),
                 ),
               ).then((_) => _reloadFromDb());
@@ -815,9 +955,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5),
                                   ),
                                   Text(
-                                    '₹${spent.toStringAsFixed(0)}',
+                                    CurrencyFormatter.format(spent, _currencyCode, decimals: 0),
                                     style: const TextStyle(
-                                      fontSize: 22,
+                                      fontSize: 21,
                                       fontWeight: FontWeight.bold,
                                       color: Colors.redAccent,
                                     ),
@@ -834,9 +974,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5),
                                   ),
                                   Text(
-                                    '₹${invested.toStringAsFixed(0)}',
+                                    CurrencyFormatter.format(invested, _currencyCode, decimals: 0),
                                     style: const TextStyle(
-                                      fontSize: 22,
+                                      fontSize: 21,
                                       fontWeight: FontWeight.bold,
                                       color: Colors.green,
                                     ),
@@ -849,7 +989,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         if (credited > 0) ...[
                           const SizedBox(height: 6),
                           Text(
-                            'Credited: + ₹${credited.toStringAsFixed(0)}',
+                            'Credited: + ${CurrencyFormatter.format(credited, _currencyCode, decimals: 0)}',
                             style: TextStyle(fontSize: 12, color: Colors.teal.shade700, fontWeight: FontWeight.w500),
                           ),
                         ],
@@ -879,6 +1019,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final item = _expenses[index];
         return ExpandableTransactionCard(
           expense: item,
+          currencyCode: _currencyCode,
           onToggleInvestment: () async {
             await DBHelper.toggleInvestment(item.id!, item.isInvestment);
             _reloadFromDb();
@@ -900,15 +1041,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         actions: [
           if (_isSyncing)
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
+              padding: EdgeInsets.symmetric(horizontal: 8),
               child: Center(
                 child: SizedBox(
-                  width: 18,
-                  height: 18,
+                  width: 16,
+                  height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               ),
             ),
+          TextButton.icon(
+            onPressed: _openCurrencySheet,
+            icon: const Icon(Icons.currency_exchange, size: 18),
+            label: Text(
+              _currencyCode,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
           IconButton(
             icon: Icon(
               _reportSettings.enabled ? Icons.notifications_active : Icons.notifications_none,
@@ -940,11 +1089,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 class FilteredTransactionsPage extends StatefulWidget {
   final String filterKey;
   final bool isMonthly;
+  final String currencyCode;
 
   const FilteredTransactionsPage({
     super.key,
     required this.filterKey,
     required this.isMonthly,
+    required this.currencyCode,
   });
 
   @override
@@ -986,6 +1137,7 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
                     final item = _filtered[index];
                     return ExpandableTransactionCard(
                       expense: item,
+                      currencyCode: widget.currencyCode,
                       onToggleInvestment: () async {
                         await DBHelper.toggleInvestment(item.id!, item.isInvestment);
                         _loadFiltered();
@@ -1003,12 +1155,14 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
 
 class ExpandableTransactionCard extends StatefulWidget {
   final Expense expense;
+  final String currencyCode;
   final VoidCallback onToggleInvestment;
   final VoidCallback onToggleDuplicate;
 
   const ExpandableTransactionCard({
     super.key,
     required this.expense,
+    required this.currencyCode,
     required this.onToggleInvestment,
     required this.onToggleDuplicate,
   });
@@ -1049,6 +1203,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
         : (isCredit ? Colors.green.shade700 : Colors.redAccent);
     final String sign = isCredit ? '+' : '-';
     final Color catColor = isDup ? Colors.grey : _categoryColor(e.displayCategory);
+    final String formattedAmount = CurrencyFormatter.format(e.amount, widget.currencyCode);
 
     return Card(
       color: isDup ? Colors.grey.shade200 : null,
@@ -1073,7 +1228,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
-                              '$sign ₹${e.amount.toStringAsFixed(2)}',
+                              '$sign $formattedAmount',
                               style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
