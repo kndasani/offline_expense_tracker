@@ -119,60 +119,170 @@ class SmsParser {
     }
     return false;
   }
+
+  static Future<void> syncInboxToDb({int count = 500}) async {
+    final SmsQuery query = SmsQuery();
+    final List<SmsMessage> messages = await query.querySms(
+      kinds: [SmsQueryKind.inbox],
+      count: count,
+    );
+
+    for (var msg in messages) {
+      final parsed = parse(msg.body ?? "");
+      if (parsed != null) {
+        final DateTime d = msg.date ?? DateTime.now();
+        final String dayStr = "${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
+        final String monthStr = "${d.year}-${d.month.toString().padLeft(2, '0')}";
+
+        await DBHelper.insertExpense(Expense(
+          amount: parsed.amount,
+          date: dayStr,
+          month: monthStr,
+          body: msg.body ?? "",
+          isInvestment: parsed.isInvestment,
+          type: parsed.type,
+          category: parsed.category,
+        ));
+      }
+    }
+  }
+}
+
+class ReportSettings {
+  final bool enabled;
+  final String frequency; // 'daily', 'weekly', 'monthly'
+  final int hour;
+  final int minute;
+
+  const ReportSettings({
+    required this.enabled,
+    required this.frequency,
+    required this.hour,
+    required this.minute,
+  });
+}
+
+class ReportScheduler {
+  static const int alarmId = 0;
+
+  static DateTime computeNextRun(ReportSettings settings, {bool afterTrigger = false}) {
+    final DateTime now = DateTime.now();
+    DateTime candidate = DateTime(now.year, now.month, now.day, settings.hour, settings.minute);
+
+    if (settings.frequency == 'daily') {
+      if (afterTrigger || !candidate.isAfter(now)) {
+        candidate = DateTime(now.year, now.month, now.day + 1, settings.hour, settings.minute);
+      }
+    } else if (settings.frequency == 'weekly') {
+      if (afterTrigger) {
+        candidate = DateTime(now.year, now.month, now.day + 7, settings.hour, settings.minute);
+      } else if (!candidate.isAfter(now)) {
+        candidate = DateTime(now.year, now.month, now.day + 1, settings.hour, settings.minute);
+      }
+    } else if (settings.frequency == 'monthly') {
+      if (afterTrigger || !candidate.isAfter(now)) {
+        final int nextYear = now.month == 12 ? now.year + 1 : now.year;
+        final int nextMonth = now.month == 12 ? 1 : now.month + 1;
+        final int maxDay = DateTime(nextYear, nextMonth + 1, 0).day;
+        final int targetDay = now.day > maxDay ? maxDay : now.day;
+        candidate = DateTime(nextYear, nextMonth, targetDay, settings.hour, settings.minute);
+      }
+    }
+
+    return candidate;
+  }
+
+  static Future<DateTime?> applySchedule(ReportSettings settings, {bool afterTrigger = false}) async {
+    await AndroidAlarmManager.cancel(alarmId);
+    if (!settings.enabled) return null;
+
+    final DateTime nextRun = computeNextRun(settings, afterTrigger: afterTrigger);
+    await AndroidAlarmManager.oneShotAt(
+      nextRun,
+      alarmId,
+      backgroundSyncAndNotify,
+      exact: true,
+      wakeup: true,
+      rescheduleOnReboot: true,
+    );
+    return nextRun;
+  }
 }
 
 @pragma('vm:entry-point')
 Future<void> backgroundSyncAndNotify() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AndroidAlarmManager.initialize();
 
   const AndroidInitializationSettings initSettingsAndroid = AndroidInitializationSettings('@mipmap/ic_launcher');
   await flutterLocalNotificationsPlugin.initialize(const InitializationSettings(android: initSettingsAndroid));
 
-  final SmsQuery query = SmsQuery();
-  final List<SmsMessage> messages = await query.querySms(kinds: [SmsQueryKind.inbox], count: 400);
+  final ReportSettings settings = await DBHelper.getReportSettings();
+  if (!settings.enabled) return;
 
-  for (var msg in messages) {
-    final parsed = SmsParser.parse(msg.body ?? "");
-    if (parsed != null) {
-      final DateTime d = msg.date ?? DateTime.now();
-      final String dayStr = "${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
-      final String monthStr = "${d.year}-${d.month.toString().padLeft(2, '0')}";
-
-      await DBHelper.insertExpense(Expense(
-        amount: parsed.amount,
-        date: dayStr,
-        month: monthStr,
-        body: msg.body ?? "",
-        isInvestment: parsed.isInvestment,
-        type: parsed.type,
-        category: parsed.category,
-      ));
-    }
-  }
+  // Always refresh SMS inbox first so the report reflects the latest state
+  await SmsParser.syncInboxToDb(count: 1000);
 
   final DateTime now = DateTime.now();
   final String todayStr = "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+  final String currentMonthStr = "${now.year}-${now.month.toString().padLeft(2, '0')}";
+  final DateTime sevenDaysAgo = now.subtract(const Duration(days: 6));
+  final String weekStartStr =
+      "${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}";
+
   final List<Expense> allExpenses = await DBHelper.getExpenses();
-  double todayTotal = 0;
+  double totalSpent = 0;
+  double totalInvested = 0;
 
   for (var e in allExpenses) {
-    if (e.date == todayStr && e.type == 'debit' && e.isInvestment == 0 && e.isDuplicate == 0) {
-      todayTotal += e.amount;
+    if (e.isDuplicate == 1 || e.type != 'debit') continue;
+
+    bool inRange = false;
+    if (settings.frequency == 'daily') {
+      inRange = (e.date == todayStr);
+    } else if (settings.frequency == 'weekly') {
+      inRange = (e.date.compareTo(weekStartStr) >= 0 && e.date.compareTo(todayStr) <= 0);
+    } else if (settings.frequency == 'monthly') {
+      inRange = (e.month == currentMonthStr);
+    }
+
+    if (inRange) {
+      if (e.isInvestment == 1) {
+        totalInvested += e.amount;
+      } else {
+        totalSpent += e.amount;
+      }
     }
   }
 
+  String title = 'Daily Expense Report';
+  String periodLabel = 'today';
+  if (settings.frequency == 'weekly') {
+    title = 'Weekly Expense Report';
+    periodLabel = 'in the last 7 days';
+  } else if (settings.frequency == 'monthly') {
+    title = 'Monthly Expense Report';
+    periodLabel = 'this month';
+  }
+
+  final String investSuffix = totalInvested > 0 ? ' | Invested: ₹${totalInvested.toStringAsFixed(0)}' : '';
+  final String body = 'Total spent $periodLabel: ₹${totalSpent.toStringAsFixed(0)}$investSuffix';
+
   const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-    'daily_report',
-    'Daily Expense Report',
+    'expense_reports',
+    'Scheduled Expense Reports',
     importance: Importance.max,
     priority: Priority.high,
   );
   await flutterLocalNotificationsPlugin.show(
     0,
-    'Daily Expense Report Ready',
-    'Total spend today: ₹${todayTotal.toStringAsFixed(2)}',
+    title,
+    body,
     const NotificationDetails(android: androidDetails),
   );
+
+  // Schedule the next run
+  await ReportScheduler.applySchedule(settings, afterTrigger: true);
 }
 
 void main() async {
@@ -229,7 +339,7 @@ class DBHelper {
     final String path = '${await getDatabasesPath()}/expenses.db';
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE expenses(
@@ -244,6 +354,12 @@ class DBHelper {
             isDuplicate INTEGER DEFAULT 0
           )
         ''');
+        await db.execute('''
+          CREATE TABLE settings(
+            key TEXT PRIMARY KEY,
+            value TEXT
+          )
+        ''');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -253,9 +369,49 @@ class DBHelper {
         if (oldVersion < 3) {
           await db.execute("ALTER TABLE expenses ADD COLUMN isDuplicate INTEGER DEFAULT 0");
         }
+        if (oldVersion < 4) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS settings(
+              key TEXT PRIMARY KEY,
+              value TEXT
+            )
+          ''');
+        }
       },
     );
     return _db!;
+  }
+
+  static Future<void> saveReportSettings(ReportSettings settings) async {
+    final dbClient = await db;
+    final entries = {
+      'report_enabled': settings.enabled ? '1' : '0',
+      'report_frequency': settings.frequency,
+      'report_hour': settings.hour.toString(),
+      'report_minute': settings.minute.toString(),
+    };
+    for (final entry in entries.entries) {
+      await dbClient.insert(
+        'settings',
+        {'key': entry.key, 'value': entry.value},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+  }
+
+  static Future<ReportSettings> getReportSettings() async {
+    final dbClient = await db;
+    final maps = await dbClient.query('settings');
+    final Map<String, String> kv = {
+      for (var row in maps) row['key'] as String: row['value'] as String,
+    };
+
+    return ReportSettings(
+      enabled: kv['report_enabled'] == '1',
+      frequency: kv['report_frequency'] ?? 'daily',
+      hour: int.tryParse(kv['report_hour'] ?? '23') ?? 23,
+      minute: int.tryParse(kv['report_minute'] ?? '0') ?? 0,
+    );
   }
 
   static Future<void> insertExpense(Expense exp) async {
@@ -340,73 +496,240 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _currentIndex = 0;
-  bool _isLoading = false;
+  bool _isSyncing = false;
+  DateTime? _lastSyncTime;
   List<Expense> _expenses = [];
+  ReportSettings _reportSettings = const ReportSettings(
+    enabled: false,
+    frequency: 'daily',
+    hour: 23,
+    minute: 0,
+  );
 
   @override
   void initState() {
     super.initState();
-    _loadData();
+    WidgetsBinding.instance.addObserver(this);
+    _initAndSync();
   }
 
-  Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    await DBHelper.refreshUncategorized();
-    _expenses = await DBHelper.getExpenses();
-    setState(() => _isLoading = false);
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
-  Future<void> _scheduleDailyReport() async {
-    await Permission.notification.request();
-    await Permission.scheduleExactAlarm.request();
-
-    final DateTime now = DateTime.now();
-    DateTime scheduledDate = DateTime(now.year, now.month, now.day, 23, 0);
-    if (now.isAfter(scheduledDate)) scheduledDate = scheduledDate.add(const Duration(days: 1));
-
-    await AndroidAlarmManager.periodic(
-      const Duration(days: 1),
-      0,
-      backgroundSyncAndNotify,
-      startAt: scheduledDate,
-      exact: true,
-      wakeup: true,
-    );
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('11 PM Daily Report Scheduled!')),
-    );
-  }
-
-  Future<void> _syncSms() async {
-    final permission = await Permission.sms.status;
-    if (permission.isGranted || await Permission.sms.request().isGranted) {
-      setState(() => _isLoading = true);
-      final List<SmsMessage> messages = await SmsQuery().querySms(kinds: [SmsQueryKind.inbox], count: 2000);
-
-      for (var msg in messages) {
-        final parsed = SmsParser.parse(msg.body ?? "");
-        if (parsed != null) {
-          final DateTime d = msg.date ?? DateTime.now();
-          final String dayStr = "${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
-          final String monthStr = "${d.year}-${d.month.toString().padLeft(2, '0')}";
-
-          await DBHelper.insertExpense(Expense(
-            amount: parsed.amount,
-            date: dayStr,
-            month: monthStr,
-            body: msg.body ?? "",
-            isInvestment: parsed.isInvestment,
-            type: parsed.type,
-            category: parsed.category,
-          ));
-        }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Avoid immediate re-scan if a system permission dialog just closed
+      if (_lastSyncTime != null && DateTime.now().difference(_lastSyncTime!).inSeconds < 4) {
+        return;
       }
-      await _loadData();
+      _syncSms(requestPermission: false);
     }
+  }
+
+  Future<void> _initAndSync() async {
+    _reportSettings = await DBHelper.getReportSettings();
+    await _reloadFromDb();
+    await _syncSms(requestPermission: true);
+  }
+
+  Future<void> _reloadFromDb() async {
+    await DBHelper.refreshUncategorized();
+    final items = await DBHelper.getExpenses();
+    if (!mounted) return;
+    setState(() {
+      _expenses = items;
+    });
+  }
+
+  Future<void> _syncSms({bool requestPermission = true}) async {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    if (mounted) setState(() {});
+
+    try {
+      var status = await Permission.sms.status;
+      if (!status.isGranted && requestPermission) {
+        status = await Permission.sms.request();
+      }
+
+      if (status.isGranted) {
+        final int scanCount = _expenses.isEmpty ? 2000 : 400;
+        await SmsParser.syncInboxToDb(count: scanCount);
+        await _reloadFromDb();
+      }
+    } finally {
+      _lastSyncTime = DateTime.now();
+      _isSyncing = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _openReportSettingsSheet() async {
+    bool enabled = _reportSettings.enabled;
+    String frequency = _reportSettings.frequency;
+    TimeOfDay selectedTime = TimeOfDay(
+      hour: _reportSettings.hour,
+      minute: _reportSettings.minute,
+    );
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Scheduled Expense Report',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      Switch(
+                        value: enabled,
+                        onChanged: (val) => setSheetState(() => enabled = val),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Report Frequency',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'daily', label: Text('Daily')),
+                        ButtonSegment(value: 'weekly', label: Text('Weekly')),
+                        ButtonSegment(value: 'monthly', label: Text('Monthly')),
+                      ],
+                      selected: {frequency},
+                      onSelectionChanged: enabled
+                          ? (Set<String> newSelection) {
+                              setSheetState(() => frequency = newSelection.first);
+                            }
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'Notification Time',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+                  ),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: enabled
+                        ? () async {
+                            final TimeOfDay? picked = await showTimePicker(
+                              context: context,
+                              initialTime: selectedTime,
+                            );
+                            if (picked != null) {
+                              setSheetState(() => selectedTime = picked);
+                            }
+                          }
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(12),
+                        color: enabled ? null : Colors.grey.shade100,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.access_time, color: enabled ? Colors.teal : Colors.grey),
+                              const SizedBox(width: 12),
+                              Text(
+                                selectedTime.format(context),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: enabled ? Colors.black87 : Colors.grey,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            'Change',
+                            style: TextStyle(
+                              color: enabled ? Colors.teal : Colors.grey,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () async {
+                        if (enabled) {
+                          await Permission.notification.request();
+                          await Permission.scheduleExactAlarm.request();
+                        }
+
+                        final updated = ReportSettings(
+                          enabled: enabled,
+                          frequency: frequency,
+                          hour: selectedTime.hour,
+                          minute: selectedTime.minute,
+                        );
+
+                        await DBHelper.saveReportSettings(updated);
+                        await ReportScheduler.applySchedule(updated);
+
+                        if (!mounted) return;
+                        setState(() => _reportSettings = updated);
+                        Navigator.pop(sheetContext);
+
+                        final String label = frequency[0].toUpperCase() + frequency.substring(1);
+                        final String msg = enabled
+                            ? '$label report scheduled for ${selectedTime.format(context)}'
+                            : 'Scheduled reports turned off';
+                        ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(msg)));
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text('Save Schedule', style: TextStyle(fontSize: 16)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _buildSummary(bool isMonthly) {
@@ -435,7 +758,9 @@ class _HomePageState extends State<HomePage> {
       ..sort((a, b) => b.compareTo(a));
 
     if (keys.isEmpty) {
-      return const Center(child: Text("No transactions recorded. Tap Sync to scan SMS."));
+      return Center(
+        child: Text(_isSyncing ? "Scanning SMS messages..." : "No transactions recorded."),
+      );
     }
 
     return ListView.builder(
@@ -460,7 +785,7 @@ class _HomePageState extends State<HomePage> {
                     isMonthly: isMonthly,
                   ),
                 ),
-              ).then((_) => _loadData());
+              ).then((_) => _reloadFromDb());
             },
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -543,7 +868,9 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildTransactions() {
     if (_expenses.isEmpty) {
-      return const Center(child: Text("No transactions recorded. Tap Sync to scan SMS."));
+      return Center(
+        child: Text(_isSyncing ? "Scanning SMS messages..." : "No transactions recorded."),
+      );
     }
     return ListView.builder(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -554,11 +881,11 @@ class _HomePageState extends State<HomePage> {
           expense: item,
           onToggleInvestment: () async {
             await DBHelper.toggleInvestment(item.id!, item.isInvestment);
-            _loadData();
+            _reloadFromDb();
           },
           onToggleDuplicate: () async {
             await DBHelper.toggleDuplicate(item.id!, item.isDuplicate);
-            _loadData();
+            _reloadFromDb();
           },
         );
       },
@@ -569,19 +896,34 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Expense Tracker'),
+        title: const Text('Offline expense tracker'),
         actions: [
-          IconButton(icon: const Icon(Icons.alarm_on), tooltip: 'Schedule 11 PM Report', onPressed: _scheduleDailyReport),
-          IconButton(icon: const Icon(Icons.sync), tooltip: 'Scan SMS Now', onPressed: _syncSms),
+          if (_isSyncing)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+          IconButton(
+            icon: Icon(
+              _reportSettings.enabled ? Icons.notifications_active : Icons.notifications_none,
+              color: _reportSettings.enabled ? Colors.teal : null,
+            ),
+            tooltip: 'Report Schedule Settings',
+            onPressed: _openReportSettingsSheet,
+          ),
         ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _currentIndex == 0
-              ? _buildSummary(false)
-              : _currentIndex == 1
-                  ? _buildSummary(true)
-                  : _buildTransactions(),
+      body: _currentIndex == 0
+          ? _buildSummary(false)
+          : _currentIndex == 1
+              ? _buildSummary(true)
+              : _buildTransactions(),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: (i) => setState(() => _currentIndex = i),
