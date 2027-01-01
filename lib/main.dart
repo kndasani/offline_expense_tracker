@@ -7,6 +7,13 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:intl/intl.dart';
 
 typedef TripExclusionsMap = Map<int, Set<int>>;
+typedef TripDateRangeResult = Map<String, String>;
+typedef CategoryColorMap = Map<String, int>;
+typedef CategoryTotalsMap = Map<String, double>;
+typedef CategoryBreakdownMap = Map<String, CategoryTotalsMap>;
+typedef JsonMap = Map<String, dynamic>;
+typedef StringMap = Map<String, String>;
+typedef DoubleMap = Map<String, double>;
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
@@ -15,24 +22,68 @@ String formatIsoDate(DateTime d) {
   return "${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
 }
 
+class CategoryItem {
+  final String name;
+  final int colorValue;
+  final int isDefault;
+
+  const CategoryItem({
+    required this.name,
+    required this.colorValue,
+    this.isDefault = 0,
+  });
+
+  Color get color => Color(colorValue);
+
+  JsonMap toMap() => {
+        'name': name,
+        'colorValue': colorValue,
+        'isDefault': isDefault,
+      };
+}
+
 class CategoryUtils {
-  static Color colorFor(String category) {
-    switch (category) {
-      case 'Investment':
-        return Colors.green;
-      case 'Food':
-        return Colors.orange;
-      case 'Grocery':
-        return Colors.lightGreen.shade700;
-      case 'Bills':
-        return Colors.blue;
-      case 'Shopping':
-        return Colors.purple;
-      case 'Transport':
-        return Colors.indigo;
-      default:
-        return Colors.blueGrey;
+  static const List<CategoryItem> defaultCategories = [
+    CategoryItem(name: 'Food', colorValue: 0xFFFF9800, isDefault: 1),
+    CategoryItem(name: 'Grocery', colorValue: 0xFF689F38, isDefault: 1),
+    CategoryItem(name: 'Bills', colorValue: 0xFF2196F3, isDefault: 1),
+    CategoryItem(name: 'Shopping', colorValue: 0xFF9C27B0, isDefault: 1),
+    CategoryItem(name: 'Transport', colorValue: 0xFF3F51B5, isDefault: 1),
+    CategoryItem(name: 'Investment', colorValue: 0xFF4CAF50, isDefault: 1),
+    CategoryItem(name: 'Other', colorValue: 0xFF607D8B, isDefault: 1),
+  ];
+
+  static const List<int> paletteColorValues = [
+    0xFF009688,
+    0xFFE91E63,
+    0xFF795548,
+    0xFF00BCD4,
+    0xFFFF5722,
+    0xFF673AB7,
+    0xFFFFC107,
+    0xFFF44336,
+    0xFF4CAF50,
+    0xFF3F51B5,
+    0xFF2196F3,
+    0xFF607D8B,
+  ];
+
+  static final CategoryColorMap _colorMap = {
+    for (final c in defaultCategories) c.name: c.colorValue,
+  };
+
+  static void setCategories(List<CategoryItem> items) {
+    _colorMap.clear();
+    for (final c in defaultCategories) {
+      _colorMap[c.name] = c.colorValue;
     }
+    for (final item in items) {
+      _colorMap[item.name] = item.colorValue;
+    }
+  }
+
+  static Color colorFor(String category) {
+    return Color(_colorMap[category] ?? 0xFF607D8B);
   }
 }
 
@@ -56,14 +107,14 @@ class CurrencyFormatter {
   static const String defaultCode = 'INR';
 
   static const List<CurrencyConfig> supportedCurrencies = [
-    CurrencyConfig(code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en_IN', decimalDigits: 2),
-    CurrencyConfig(code: 'USD', name: 'US Dollar', symbol: r'$', locale: 'en_US', decimalDigits: 2),
-    CurrencyConfig(code: 'EUR', name: 'Euro', symbol: '€', locale: 'de_DE', decimalDigits: 2),
-    CurrencyConfig(code: 'GBP', name: 'British Pound', symbol: '£', locale: 'en_GB', decimalDigits: 2),
-    CurrencyConfig(code: 'AED', name: 'UAE Dirham', symbol: 'AED ', locale: 'en_AE', decimalDigits: 2),
-    CurrencyConfig(code: 'SGD', name: 'Singapore Dollar', symbol: r'S$', locale: 'en_SG', decimalDigits: 2),
-    CurrencyConfig(code: 'AUD', name: 'Australian Dollar', symbol: r'A$', locale: 'en_AU', decimalDigits: 2),
-    CurrencyConfig(code: 'CAD', name: 'Canadian Dollar', symbol: r'CA$', locale: 'en_CA', decimalDigits: 2),
+    CurrencyConfig(code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en_IN'),
+    CurrencyConfig(code: 'USD', name: 'US Dollar', symbol: r'$', locale: 'en_US'),
+    CurrencyConfig(code: 'EUR', name: 'Euro', symbol: '€', locale: 'de_DE'),
+    CurrencyConfig(code: 'GBP', name: 'British Pound', symbol: '£', locale: 'en_GB'),
+    CurrencyConfig(code: 'AED', name: 'UAE Dirham', symbol: 'AED ', locale: 'en_AE'),
+    CurrencyConfig(code: 'SGD', name: 'Singapore Dollar', symbol: r'S$', locale: 'en_SG'),
+    CurrencyConfig(code: 'AUD', name: 'Australian Dollar', symbol: r'A$', locale: 'en_AU'),
+    CurrencyConfig(code: 'CAD', name: 'Canadian Dollar', symbol: r'CA$', locale: 'en_CA'),
     CurrencyConfig(code: 'JPY', name: 'Japanese Yen', symbol: '¥', locale: 'ja_JP', decimalDigits: 0),
   ];
 
@@ -89,7 +140,7 @@ class CurrencyFormatter {
 
 class ParsedSms {
   final double amount;
-  final String type; // 'debit' or 'credit'
+  final String type;
   final String category;
   final int isInvestment;
 
@@ -107,15 +158,96 @@ class SmsParser {
     caseSensitive: false,
   );
 
+  static final List<RegExp> _investmentRegexes = [
+    RegExp(r'\brd\b'),
+    RegExp(r'\br\.d\b'),
+    RegExp(r'\be-?rd\b'),
+    RegExp(r'\brd[x*0-9]{2,}\b'),
+    RegExp(r'\brecurring\s+dep'),
+    RegExp(r'\bfd\b'),
+    RegExp(r'\be-?fd\b'),
+    RegExp(r'\bfd[x*0-9]{2,}\b'),
+    RegExp(r'\bfixed\s+dep'),
+    RegExp(r'\bterm\s+dep'),
+    RegExp(r'\bauto\s*-?\s*sweep\b'),
+    RegExp(r'\bsweep\s*-?\s*in\b'),
+    RegExp(r'\bsip\b'),
+    RegExp(r'\bmutual\s+fund'),
+    RegExp(r'\bmf\b'),
+    RegExp(r'\bfolio\b'),
+    RegExp(r'\bamc\b'),
+    RegExp(r'\bmfu\b'),
+    RegExp(r'\belss\b'),
+    RegExp(r'\betf\b'),
+    RegExp(r'\bsgb\b'),
+    RegExp(r'\bgold\s+bond'),
+    RegExp(r'\bsovereign\s+gold\b'),
+    RegExp(r'\bppf\b'),
+    RegExp(r'\bepf\b'),
+    RegExp(r'\bvpf\b'),
+    RegExp(r'\bnps\b'),
+    RegExp(r'\bssy\b'),
+    RegExp(r'\bsukanya\s+samriddhi\b'),
+    RegExp(r'\bkvp\b'),
+    RegExp(r'\bnsc\b'),
+    RegExp(r'\bscss\b'),
+    RegExp(r'\bprovident\s+fund\b'),
+    RegExp(r'\bpension\s+fund\b'),
+    RegExp(r'\bdemat\b'),
+    RegExp(r'\bstock(?:s)?\b'),
+    RegExp(r'\bequity\b'),
+    RegExp(r'\bshares\b'),
+    RegExp(r'\bdebenture\b'),
+    RegExp(r'\bzerodha\b'),
+    RegExp(r'\bkite\b'),
+    RegExp(r'\bgroww\b'),
+    RegExp(r'\bkuvera\b'),
+    RegExp(r'\bupstox\b'),
+    RegExp(r'\bangel\s*(?:one|broking)\b'),
+    RegExp(r'\bindmoney\b'),
+    RegExp(r'\bet\s*money\b'),
+    RegExp(r'\bpaytm\s+money\b'),
+    RegExp(r'\bscripbox\b'),
+    RegExp(r'\bsmallcase\b'),
+    RegExp(r'\bdhan\b'),
+    RegExp(r'\bnavi\b'),
+    RegExp(r'\bcams\b'),
+    RegExp(r'\bkfintech\b'),
+    RegExp(r'\bcdsl\b'),
+    RegExp(r'\bnsdl\b'),
+    RegExp(r'\bicici\s*direct\b'),
+    RegExp(r'\bhdfc\s+sec'),
+    RegExp(r'\bkotak\s+sec'),
+    RegExp(r'\bsharekhan\b'),
+    RegExp(r'\bicici\s+prudential\b'),
+    RegExp(r'\bparag\s+parikh\b'),
+    RegExp(r'\bppfas\b'),
+    RegExp(r'\bmotilal\s+oswal\b'),
+    RegExp(r'\bnippon\b'),
+    RegExp(r'\bmirae\b'),
+    RegExp(r'\bdsp\b'),
+    RegExp(r'\bcanara\s+robeco\b'),
+    RegExp(r'\baxis\s+mf\b'),
+    RegExp(r'\bsbi\s+mf\b'),
+    RegExp(r'\bhdfc\s+mf\b'),
+    RegExp(r'\bicici\s+mf\b'),
+    RegExp(r'\bkotak\s+mf\b'),
+    RegExp(r'\buti\s+mf\b'),
+  ];
+
   static ParsedSms? parse(String rawBody) {
     final String body = rawBody.toLowerCase();
 
     final bool isDebit = body.contains('debited') ||
+        body.contains('auto-debit') ||
+        body.contains('auto debit') ||
         body.contains('spent') ||
         body.contains('paid') ||
         body.contains('sent') ||
         body.contains('withdrawn') ||
-        body.contains('purchase');
+        body.contains('purchase') ||
+        body.contains('deducted') ||
+        body.contains('transferred to');
 
     final bool isCredit = !isDebit &&
         (body.contains('credited') ||
@@ -145,26 +277,26 @@ class SmsParser {
     );
   }
 
-  static String _detectCategory(String body) {
-    if (_matchesAny(body, [
-      'zerodha', 'groww', 'kite', 'coin', 'kuvera', 'upstox', 'angel',
-      'mutual fund', 'sip', 'folio', 'amc', 'cams', 'kfintech', 'ppf',
-      'nps', 'etf', 'fixed deposit', ' fd ', 'icici prudential',
-      'parag parikh', 'motilal oswal', 'nippon'
-    ])) {
-      return 'Investment';
+  static bool isInvestmentText(String lowerBody) {
+    for (final regex in _investmentRegexes) {
+      if (regex.hasMatch(lowerBody)) return true;
     }
+    return false;
+  }
+
+  static String _detectCategory(String body) {
+    if (isInvestmentText(body)) return 'Investment';
     if (_matchesAny(body, [
       'blinkit', 'zepto', 'instamart', 'bigbasket', 'bbnow', 'dmart',
       'jiomart', 'more retail', 'reliance fresh', "nature's basket",
-      'country delight', 'grocer', 'supermarket', 'milk'
+      'country delight', 'grocer', 'supermarket', 'milk',
     ])) {
       return 'Grocery';
     }
     if (_matchesAny(body, [
       'zomato', 'swiggy', 'eatsure', 'dominos', 'pizza', 'mcdonald',
       'kfc', 'starbucks', 'cafe', 'restaurant', 'dining', 'bakery',
-      'biryani', 'chai', 'coffee'
+      'biryani', 'chai', 'coffee',
     ])) {
       return 'Food';
     }
@@ -172,21 +304,21 @@ class SmsParser {
       'electricity', 'bescom', 'water', 'gas', 'igl', 'mgl', 'adani',
       'tata power', 'airtel', 'jio', 'vodafone', 'bsnl', 'broadband',
       'act fibernet', 'recharge', 'dth', 'tata play', 'bill', 'utility',
-      'adda', 'maintenance', 'insurance', 'lic', 'credit card', 'emi', 'loan'
+      'adda', 'maintenance', 'insurance', 'lic', 'credit card', 'emi', 'loan',
     ])) {
       return 'Bills';
     }
     if (_matchesAny(body, [
       'amazon', 'flipkart', 'myntra', 'ajio', 'nykaa', 'meesho',
       'tata cliq', 'croma', 'reliance digital', 'decathlon', 'ikea',
-      'store', 'mall', 'mart', 'retail'
+      'store', 'mall', 'mart', 'retail',
     ])) {
       return 'Shopping';
     }
     if (_matchesAny(body, [
       'uber', 'ola', 'rapido', 'namma yatri', 'irctc', 'makemytrip',
       'goibibo', 'indigo', 'air india', 'vistara', 'akasa', 'metro',
-      'fastag', 'petrol', 'diesel', 'hpcl', 'bpcl', 'iocl', 'shell', 'fuel'
+      'fastag', 'petrol', 'diesel', 'hpcl', 'bpcl', 'iocl', 'shell', 'fuel',
     ])) {
       return 'Transport';
     }
@@ -207,8 +339,8 @@ class SmsParser {
       count: count,
     );
 
-    for (var msg in messages) {
-      final parsed = parse(msg.body ?? "");
+    for (final msg in messages) {
+      final parsed = parse(msg.body ?? '');
       if (parsed != null) {
         final DateTime d = msg.date ?? DateTime.now();
         final String dayStr = formatIsoDate(d);
@@ -218,7 +350,7 @@ class SmsParser {
           amount: parsed.amount,
           date: dayStr,
           month: monthStr,
-          body: msg.body ?? "",
+          body: msg.body ?? '',
           isInvestment: parsed.isInvestment,
           type: parsed.type,
           category: parsed.category,
@@ -230,7 +362,7 @@ class SmsParser {
 
 class ReportSettings {
   final bool enabled;
-  final String frequency; // 'daily', 'weekly', 'monthly'
+  final String frequency;
   final int hour;
   final int minute;
 
@@ -306,6 +438,7 @@ Future<void> backgroundSyncAndNotify() async {
   final String currencyCode = await DBHelper.getCurrency();
 
   await SmsParser.syncInboxToDb(count: 1000);
+  await DBHelper.reclassifyAutoExpenses();
 
   final DateTime now = DateTime.now();
   final String todayStr = formatIsoDate(now);
@@ -316,7 +449,7 @@ Future<void> backgroundSyncAndNotify() async {
   double totalSpent = 0;
   double totalInvested = 0;
 
-  for (var e in allExpenses) {
+  for (final e in allExpenses) {
     if (e.isDuplicate == 1 || e.type != 'debit') continue;
 
     bool inRange = false;
@@ -389,6 +522,7 @@ class Expense {
   final String type;
   final String category;
   int isDuplicate;
+  final int isManualCategory;
 
   Expense({
     this.id,
@@ -400,6 +534,7 @@ class Expense {
     this.type = 'debit',
     this.category = 'Other',
     this.isDuplicate = 0,
+    this.isManualCategory = 0,
   });
 
   String get displayCategory {
@@ -407,7 +542,7 @@ class Expense {
     return category == 'Investment' ? 'Other' : category;
   }
 
-  Map<String, dynamic> toMap() => {
+  JsonMap toMap() => {
         'id': id,
         'amount': amount,
         'date': date,
@@ -417,14 +552,15 @@ class Expense {
         'type': type,
         'category': category,
         'isDuplicate': isDuplicate,
+        'isManualCategory': isManualCategory,
       };
 }
 
 class Trip {
   final int? id;
   final String name;
-  final String startDate; // YYYY-MM-DD
-  final String? endDate; // YYYY-MM-DD or null while active
+  final String startDate;
+  final String? endDate;
   final int isActive;
 
   const Trip({
@@ -441,7 +577,7 @@ class Trip {
     return true;
   }
 
-  Map<String, dynamic> toMap() => {
+  JsonMap toMap() => {
         'id': id,
         'name': name,
         'startDate': startDate,
@@ -453,48 +589,64 @@ class Trip {
 class DBHelper {
   static Database? _db;
 
+  static Future<void> _seedDefaultCategories(Database db) async {
+    for (final cat in CategoryUtils.defaultCategories) {
+      await db.insert(
+        'categories',
+        cat.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+  }
+
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final String path = '${await getDatabasesPath()}/expenses.db';
     _db = await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE expenses(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            amount REAL,
-            date TEXT,
-            month TEXT,
-            body TEXT UNIQUE,
-            isInvestment INTEGER,
-            type TEXT DEFAULT 'debit',
-            category TEXT DEFAULT 'Other',
-            isDuplicate INTEGER DEFAULT 0
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE settings(
-            key TEXT PRIMARY KEY,
-            value TEXT
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE trips(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            startDate TEXT NOT NULL,
-            endDate TEXT,
-            isActive INTEGER DEFAULT 1
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE trip_exclusions(
-            tripId INTEGER NOT NULL,
-            expenseId INTEGER NOT NULL,
-            PRIMARY KEY (tripId, expenseId)
-          )
-        ''');
+        await db.execute(
+          'CREATE TABLE expenses('
+          'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+          'amount REAL, '
+          'date TEXT, '
+          'month TEXT, '
+          'body TEXT UNIQUE, '
+          'isInvestment INTEGER, '
+          "type TEXT DEFAULT 'debit', "
+          "category TEXT DEFAULT 'Other', "
+          'isDuplicate INTEGER DEFAULT 0, '
+          'isManualCategory INTEGER DEFAULT 0'
+          ')',
+        );
+        await db.execute(
+          'CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)',
+        );
+        await db.execute(
+          'CREATE TABLE trips('
+          'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+          'name TEXT NOT NULL, '
+          'startDate TEXT NOT NULL, '
+          'endDate TEXT, '
+          'isActive INTEGER DEFAULT 1'
+          ')',
+        );
+        await db.execute(
+          'CREATE TABLE trip_exclusions('
+          'tripId INTEGER NOT NULL, '
+          'expenseId INTEGER NOT NULL, '
+          'PRIMARY KEY (tripId, expenseId)'
+          ')',
+        );
+        await db.execute(
+          'CREATE TABLE categories('
+          'name TEXT PRIMARY KEY, '
+          'colorValue INTEGER NOT NULL, '
+          'isDefault INTEGER DEFAULT 0'
+          ')',
+        );
+        await _seedDefaultCategories(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -502,37 +654,99 @@ class DBHelper {
           await db.execute("ALTER TABLE expenses ADD COLUMN category TEXT DEFAULT 'Other'");
         }
         if (oldVersion < 3) {
-          await db.execute("ALTER TABLE expenses ADD COLUMN isDuplicate INTEGER DEFAULT 0");
+          await db.execute('ALTER TABLE expenses ADD COLUMN isDuplicate INTEGER DEFAULT 0');
         }
         if (oldVersion < 4) {
-          await db.execute('''
-            CREATE TABLE IF NOT EXISTS settings(
-              key TEXT PRIMARY KEY,
-              value TEXT
-            )
-          ''');
+          await db.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)');
         }
         if (oldVersion < 5) {
-          await db.execute('''
-            CREATE TABLE IF NOT EXISTS trips(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              name TEXT NOT NULL,
-              startDate TEXT NOT NULL,
-              endDate TEXT,
-              isActive INTEGER DEFAULT 1
-            )
-          ''');
-          await db.execute('''
-            CREATE TABLE IF NOT EXISTS trip_exclusions(
-              tripId INTEGER NOT NULL,
-              expenseId INTEGER NOT NULL,
-              PRIMARY KEY (tripId, expenseId)
-            )
-          ''');
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS trips('
+            'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'name TEXT NOT NULL, '
+            'startDate TEXT NOT NULL, '
+            'endDate TEXT, '
+            'isActive INTEGER DEFAULT 1'
+            ')',
+          );
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS trip_exclusions('
+            'tripId INTEGER NOT NULL, '
+            'expenseId INTEGER NOT NULL, '
+            'PRIMARY KEY (tripId, expenseId)'
+            ')',
+          );
+        }
+        if (oldVersion < 6) {
+          await db.execute('ALTER TABLE expenses ADD COLUMN isManualCategory INTEGER DEFAULT 0');
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS categories('
+            'name TEXT PRIMARY KEY, '
+            'colorValue INTEGER NOT NULL, '
+            'isDefault INTEGER DEFAULT 0'
+            ')',
+          );
+          await _seedDefaultCategories(db);
         }
       },
     );
     return _db!;
+  }
+
+  static Future<List<CategoryItem>> getCategories() async {
+    final dbClient = await db;
+    await _seedDefaultCategories(dbClient);
+    final maps = await dbClient.query(
+      'categories',
+      orderBy:
+          "CASE WHEN name = 'Other' THEN 2 WHEN name = 'Investment' THEN 1 ELSE 0 END, isDefault DESC, name COLLATE NOCASE ASC",
+    );
+    final List<CategoryItem> items = List.generate(
+      maps.length,
+      (i) => CategoryItem(
+        name: maps[i]['name'] as String,
+        colorValue: (maps[i]['colorValue'] as num).toInt(),
+        isDefault: (maps[i]['isDefault'] as int?) ?? 0,
+      ),
+    );
+    CategoryUtils.setCategories(items);
+    return items;
+  }
+
+  static Future<bool> addCategory(String rawName, int colorValue) async {
+    final String name = rawName.trim();
+    if (name.isEmpty) return false;
+    final dbClient = await db;
+    final existing = await dbClient.query(
+      'categories',
+      where: 'LOWER(name) = ?',
+      whereArgs: [name.toLowerCase()],
+    );
+    if (existing.isNotEmpty) return false;
+
+    await dbClient.insert('categories', {
+      'name': name,
+      'colorValue': colorValue,
+      'isDefault': 0,
+    });
+    await getCategories();
+    return true;
+  }
+
+  static Future<void> deleteCategory(String name) async {
+    final dbClient = await db;
+    await dbClient.update(
+      'expenses',
+      {'category': 'Other'},
+      where: 'category = ?',
+      whereArgs: [name],
+    );
+    await dbClient.delete(
+      'categories',
+      where: 'name = ? AND isDefault = 0',
+      whereArgs: [name],
+    );
+    await getCategories();
   }
 
   static Future<void> saveCurrency(String code) async {
@@ -546,18 +760,14 @@ class DBHelper {
 
   static Future<String> getCurrency() async {
     final dbClient = await db;
-    final maps = await dbClient.query(
-      'settings',
-      where: 'key = ?',
-      whereArgs: ['currency_code'],
-    );
+    final maps = await dbClient.query('settings', where: 'key = ?', whereArgs: ['currency_code']);
     if (maps.isEmpty) return CurrencyFormatter.defaultCode;
     return (maps.first['value'] as String?) ?? CurrencyFormatter.defaultCode;
   }
 
   static Future<void> saveReportSettings(ReportSettings settings) async {
     final dbClient = await db;
-    final entries = {
+    final StringMap entries = {
       'report_enabled': settings.enabled ? '1' : '0',
       'report_frequency': settings.frequency,
       'report_hour': settings.hour.toString(),
@@ -575,8 +785,8 @@ class DBHelper {
   static Future<ReportSettings> getReportSettings() async {
     final dbClient = await db;
     final maps = await dbClient.query('settings');
-    final Map<String, String> kv = {
-      for (var row in maps) row['key'] as String: row['value'] as String,
+    final StringMap kv = {
+      for (final row in maps) row['key'] as String: row['value'] as String,
     };
 
     return ReportSettings(
@@ -592,15 +802,32 @@ class DBHelper {
     await dbClient.insert('expenses', exp.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
-  static Future<void> refreshUncategorized() async {
+  static Future<void> reclassifyAutoExpenses() async {
     final dbClient = await db;
-    final maps = await dbClient.query('expenses', where: "category = ?", whereArgs: ['Other']);
-    for (var row in maps) {
+    final maps = await dbClient.query('expenses', where: 'isManualCategory = 0');
+    for (final row in maps) {
       final parsed = SmsParser.parse(row['body'] as String);
-      if (parsed != null && (parsed.category != 'Other' || parsed.type != row['type'])) {
+      if (parsed == null) continue;
+
+      final String currentCat = (row['category'] as String?) ?? 'Other';
+      final String currentType = (row['type'] as String?) ?? 'debit';
+      final int currentIsInv = (row['isInvestment'] as int?) ?? 0;
+
+      if (currentType == 'debit' && currentIsInv == 0 && parsed.type == 'debit' && parsed.isInvestment == 1) {
         await dbClient.update(
           'expenses',
-          {'category': parsed.category, 'type': parsed.type},
+          {'category': 'Investment', 'isInvestment': 1},
+          where: 'id = ?',
+          whereArgs: [row['id']],
+        );
+      } else if (currentCat == 'Other' && currentIsInv == 0 && (parsed.category != 'Other' || parsed.type != currentType)) {
+        await dbClient.update(
+          'expenses',
+          {
+            'category': parsed.category,
+            'type': parsed.type,
+            'isInvestment': parsed.isInvestment,
+          },
           where: 'id = ?',
           whereArgs: [row['id']],
         );
@@ -623,15 +850,43 @@ class DBHelper {
         type: (maps[i]['type'] as String?) ?? 'debit',
         category: (maps[i]['category'] as String?) ?? 'Other',
         isDuplicate: (maps[i]['isDuplicate'] as int?) ?? 0,
+        isManualCategory: (maps[i]['isManualCategory'] as int?) ?? 0,
       ),
     );
+  }
+
+  static Future<void> updateCategory(int id, String newCategory, String type) async {
+    final dbClient = await db;
+    if (type == 'debit') {
+      final int isInv = newCategory == 'Investment' ? 1 : 0;
+      await dbClient.update(
+        'expenses',
+        {
+          'category': newCategory,
+          'isInvestment': isInv,
+          'isManualCategory': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    } else {
+      await dbClient.update(
+        'expenses',
+        {
+          'category': newCategory,
+          'isManualCategory': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    }
   }
 
   static Future<void> toggleInvestment(int id, int currentVal) async {
     final dbClient = await db;
     await dbClient.update(
       'expenses',
-      {'isInvestment': currentVal == 0 ? 1 : 0},
+      {'isInvestment': currentVal == 0 ? 1 : 0, 'isManualCategory': 1},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -649,7 +904,7 @@ class DBHelper {
 
   static Future<int> startTrip(String name, String startDate) async {
     final dbClient = await db;
-    return await dbClient.insert('trips', {
+    return dbClient.insert('trips', {
       'name': name.trim(),
       'startDate': startDate,
       'endDate': null,
@@ -690,12 +945,7 @@ class DBHelper {
 
   static Future<Trip?> getActiveTrip() async {
     final dbClient = await db;
-    final maps = await dbClient.query(
-      'trips',
-      where: 'isActive = 1',
-      orderBy: 'id DESC',
-      limit: 1,
-    );
+    final maps = await dbClient.query('trips', where: 'isActive = 1', orderBy: 'id DESC', limit: 1);
     if (maps.isEmpty) return null;
     final row = maps.first;
     return Trip(
@@ -721,7 +971,7 @@ class DBHelper {
   static Future<TripExclusionsMap> getAllTripExclusions() async {
     final dbClient = await db;
     final maps = await dbClient.query('trip_exclusions');
-    final Map<int, Set<int>> result = {};
+    final TripExclusionsMap result = {};
     for (final row in maps) {
       final int tId = row['tripId'] as int;
       final int eId = row['expenseId'] as int;
@@ -745,6 +995,347 @@ class DBHelper {
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
     }
+  }
+}
+
+List<Expense> filterExpensesByType(List<Expense> items, String typeFilter) {
+  switch (typeFilter) {
+    case 'spend':
+      return items.where((e) => e.type == 'debit' && e.isInvestment == 0).toList();
+    case 'investment':
+      return items.where((e) => e.type == 'debit' && e.isInvestment == 1).toList();
+    case 'credit':
+      return items.where((e) => e.type == 'credit').toList();
+    default:
+      return items;
+  }
+}
+
+Future<String?> showCategoryPickerSheet(BuildContext context, Expense expense) async {
+  final List<CategoryItem> categories = await DBHelper.getCategories();
+  if (!context.mounted) return null;
+
+  final String currentCategory = expense.type == 'credit' ? expense.category : expense.displayCategory;
+
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (sheetContext) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(top: 16, bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                child: Text(
+                  'Change Category',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: categories.length,
+                  itemBuilder: (context, index) {
+                    final cat = categories[index];
+                    final bool isSelected = cat.name == currentCategory;
+                    return ListTile(
+                      leading: CircleAvatar(
+                        radius: 12,
+                        backgroundColor: cat.color,
+                        child: isSelected
+                            ? const Icon(Icons.check, size: 14, color: Colors.white)
+                            : null,
+                      ),
+                      title: Text(
+                        cat.name,
+                        style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal),
+                      ),
+                      subtitle: (expense.type == 'debit' && cat.name == 'Investment')
+                          ? const Text('Counts under Invested totals', style: TextStyle(fontSize: 12))
+                          : null,
+                      trailing: isSelected ? Icon(Icons.check_circle, color: cat.color) : null,
+                      onTap: () => Navigator.pop(sheetContext, cat.name),
+                    );
+                  },
+                ),
+              ),
+              const Divider(height: 8),
+              ListTile(
+                leading: const CircleAvatar(
+                  radius: 12,
+                  backgroundColor: Colors.teal,
+                  child: Icon(Icons.add, size: 16, color: Colors.white),
+                ),
+                title: const Text(
+                  'Create new category',
+                  style: TextStyle(fontWeight: FontWeight.w600, color: Colors.teal),
+                ),
+                onTap: () async {
+                  final CategoryItem? created = await showDialog<CategoryItem>(
+                    context: sheetContext,
+                    builder: (_) => const CreateCategoryDialog(),
+                  );
+                  if (created != null && sheetContext.mounted) {
+                    Navigator.pop(sheetContext, created.name);
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class CreateCategoryDialog extends StatefulWidget {
+  const CreateCategoryDialog({super.key});
+
+  @override
+  State<CreateCategoryDialog> createState() => _CreateCategoryDialogState();
+}
+
+class _CreateCategoryDialogState extends State<CreateCategoryDialog> {
+  final TextEditingController _controller = TextEditingController();
+  int _selectedColor = CategoryUtils.paletteColorValues.first;
+  String? _errorText;
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final String name = _controller.text.trim();
+    if (name.isEmpty) {
+      setState(() => _errorText = 'Please enter a category name');
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+      _errorText = null;
+    });
+    final bool ok = await DBHelper.addCategory(name, _selectedColor);
+    if (!mounted) return;
+    if (!ok) {
+      setState(() {
+        _isSaving = false;
+        _errorText = 'That category already exists';
+      });
+      return;
+    }
+    Navigator.pop(context, CategoryItem(name: name, colorValue: _selectedColor, isDefault: 0));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('New Category'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Category name',
+              hintText: 'e.g. Health, Pets, Travel',
+              errorText: _errorText,
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: (_) {
+              if (_errorText != null) setState(() => _errorText = null);
+            },
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Pick a color',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: CategoryUtils.paletteColorValues.map((val) {
+              final bool selected = val == _selectedColor;
+              return InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => setState(() => _selectedColor = val),
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: Color(val),
+                    shape: BoxShape.circle,
+                    border: selected ? Border.all(color: Colors.black87, width: 2.5) : null,
+                  ),
+                  child: selected ? const Icon(Icons.check, color: Colors.white, size: 18) : null,
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _save,
+          child: const Text('Create'),
+        ),
+      ],
+    );
+  }
+}
+
+class ManageCategoriesPage extends StatefulWidget {
+  const ManageCategoriesPage({super.key});
+
+  @override
+  State<ManageCategoriesPage> createState() => _ManageCategoriesPageState();
+}
+
+class _ManageCategoriesPageState extends State<ManageCategoriesPage> {
+  List<CategoryItem> _categories = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final items = await DBHelper.getCategories();
+    if (!mounted) return;
+    setState(() {
+      _categories = items;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _createCategory() async {
+    final CategoryItem? created = await showDialog<CategoryItem>(
+      context: context,
+      builder: (_) => const CreateCategoryDialog(),
+    );
+    if (created != null) await _load();
+  }
+
+  Future<void> _deleteCategory(CategoryItem cat) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Delete "${cat.name}"?'),
+        content: const Text('Any transactions assigned to this category will be moved back to Other.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await DBHelper.deleteCategory(cat.name);
+      await _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Manage Categories')),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView.builder(
+              padding: const EdgeInsets.only(bottom: 84, top: 6),
+              itemCount: _categories.length,
+              itemBuilder: (context, index) {
+                final cat = _categories[index];
+                return ListTile(
+                  leading: CircleAvatar(radius: 14, backgroundColor: cat.color),
+                  title: Text(cat.name, style: const TextStyle(fontWeight: FontWeight.w500)),
+                  subtitle: Text(cat.isDefault == 1 ? 'Default category' : 'Custom category'),
+                  trailing: cat.isDefault == 0
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                          tooltip: 'Delete category',
+                          onPressed: () => _deleteCategory(cat),
+                        )
+                      : null,
+                );
+              },
+            ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _createCategory,
+        icon: const Icon(Icons.add),
+        label: const Text('New Category'),
+      ),
+    );
+  }
+}
+
+class TransactionTypeFilterBar extends StatelessWidget {
+  final List<Expense> allItems;
+  final String selectedFilter;
+  final ValueChanged<String> onChanged;
+
+  const TransactionTypeFilterBar({
+    super.key,
+    required this.allItems,
+    required this.selectedFilter,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final int allCount = allItems.length;
+    final int spendCount = allItems.where((e) => e.type == 'debit' && e.isInvestment == 0).length;
+    final int investCount = allItems.where((e) => e.type == 'debit' && e.isInvestment == 1).length;
+    final int creditCount = allItems.where((e) => e.type == 'credit').length;
+
+    final List<MapEntry<String, String>> chips = [
+      MapEntry('all', 'All ($allCount)'),
+      MapEntry('spend', 'Spend ($spendCount)'),
+      MapEntry('investment', 'Investment ($investCount)'),
+      MapEntry('credit', 'Credit ($creditCount)'),
+    ];
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Row(
+        children: chips.map((entry) {
+          final bool selected = selectedFilter == entry.key;
+          return Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: ChoiceChip(
+              label: Text(entry.value, style: const TextStyle(fontSize: 12)),
+              selected: selected,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => onChanged(entry.key),
+            ),
+          );
+        }).toList(),
+      ),
+    );
   }
 }
 
@@ -776,7 +1367,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Expense> _expenses = [];
   List<Trip> _trips = [];
   Trip? _activeTrip;
-  Map<int, Set<int>> _tripExclusions = {};
+  TripExclusionsMap _tripExclusions = {};
+  String _txTypeFilter = 'all';
   String _currencyCode = CurrencyFormatter.defaultCode;
   ReportSettings _reportSettings = const ReportSettings(
     enabled: false,
@@ -816,7 +1408,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _reloadFromDb() async {
-    await DBHelper.refreshUncategorized();
+    await DBHelper.getCategories();
+    await DBHelper.reclassifyAutoExpenses();
     final items = await DBHelper.getExpenses();
     final trips = await DBHelper.getTrips();
     final exclusions = await DBHelper.getAllTripExclusions();
@@ -846,7 +1439,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!status.isGranted && requestPermission) {
         status = await Permission.sms.request();
       }
-
       if (status.isGranted) {
         final int scanCount = _expenses.isEmpty ? 2000 : 400;
         await SmsParser.syncInboxToDb(count: scanCount);
@@ -859,8 +1451,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _handleChangeCategory(Expense item) async {
+    if (item.id == null) return;
+    final String? chosen = await showCategoryPickerSheet(context, item);
+    if (chosen == null) return;
+    await DBHelper.updateCategory(item.id!, chosen, item.type);
+    await _reloadFromDb();
+  }
+
   Future<void> _openStartTripDialog() async {
-    final Map<String, String>? result = await showDialog(
+    final TripDateRangeResult? result = await showDialog<TripDateRangeResult>(
       context: context,
       builder: (_) => const _StartTripDialog(),
     );
@@ -927,16 +1527,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                           ),
                         ),
-                        title: Text('${item.code} - ${item.name}'),
+                        title: Text('${item.code} (${item.name})'),
                         subtitle: Text('Format preview: $sample'),
-                        trailing: isSelected
-                            ? const Icon(Icons.check_circle, color: Colors.teal)
-                            : null,
+                        trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.teal) : null,
                         onTap: () async {
                           await DBHelper.saveCurrency(item.code);
                           if (!mounted) return;
                           setState(() => _currencyCode = item.code);
-                          Navigator.pop(sheetContext);
+                          if (sheetContext.mounted) Navigator.pop(sheetContext);
                         },
                       );
                     },
@@ -953,10 +1551,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _openReportSettingsSheet() async {
     bool enabled = _reportSettings.enabled;
     String frequency = _reportSettings.frequency;
-    TimeOfDay selectedTime = TimeOfDay(
-      hour: _reportSettings.hour,
-      minute: _reportSettings.minute,
-    );
+    TimeOfDay selectedTime = TimeOfDay(hour: _reportSettings.hour, minute: _reportSettings.minute);
+    final messenger = ScaffoldMessenger.of(context);
 
     await showModalBottomSheet(
       context: context,
@@ -1027,9 +1623,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               context: context,
                               initialTime: selectedTime,
                             );
-                            if (picked != null) {
-                              setSheetState(() => selectedTime = picked);
-                            }
+                            if (picked != null) setSheetState(() => selectedTime = picked);
                           }
                         : null,
                     child: Container(
@@ -1076,26 +1670,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           await Permission.notification.request();
                           await Permission.scheduleExactAlarm.request();
                         }
-
                         final updated = ReportSettings(
                           enabled: enabled,
                           frequency: frequency,
                           hour: selectedTime.hour,
                           minute: selectedTime.minute,
                         );
-
                         await DBHelper.saveReportSettings(updated);
                         await ReportScheduler.applySchedule(updated);
-
                         if (!mounted) return;
+                        final String formattedTime = context.mounted ? selectedTime.format(context) : '${selectedTime.hour}:${selectedTime.minute.toString().padLeft(2, '0')}';
                         setState(() => _reportSettings = updated);
-                        Navigator.pop(sheetContext);
+                        if (sheetContext.mounted) Navigator.pop(sheetContext);
 
                         final String label = frequency[0].toUpperCase() + frequency.substring(1);
                         final String msg = enabled
-                            ? '$label report scheduled for ${selectedTime.format(context)}'
+                            ? '$label report scheduled for $formattedTime'
                             : 'Scheduled reports turned off';
-                        ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(msg)));
+                        messenger.showSnackBar(SnackBar(content: Text(msg)));
                       },
                       child: const Padding(
                         padding: EdgeInsets.symmetric(vertical: 12),
@@ -1113,14 +1705,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildSummary(bool isMonthly) {
-    final Map<String, double> spentMap = {};
-    final Map<String, double> investedMap = {};
-    final Map<String, double> creditedMap = {};
-    final Map<String, Map<String, double>> categoryMap = {};
+    final DoubleMap spentMap = {};
+    final DoubleMap investedMap = {};
+    final DoubleMap creditedMap = {};
+    final CategoryBreakdownMap categoryMap = {};
 
-    for (var e in _expenses) {
+    for (final e in _expenses) {
       if (e.isDuplicate == 1) continue;
-
       final String key = isMonthly ? e.month : e.date;
       if (e.type == 'credit') {
         creditedMap[key] = (creditedMap[key] ?? 0) + e.amount;
@@ -1129,7 +1720,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       } else {
         spentMap[key] = (spentMap[key] ?? 0) + e.amount;
         final String cat = e.displayCategory;
-        final catTotals = categoryMap.putIfAbsent(key, () => <String, double>{});
+        final CategoryTotalsMap catTotals = categoryMap.putIfAbsent(key, () => {});
         catTotals[cat] = (catTotals[cat] ?? 0) + e.amount;
       }
     }
@@ -1142,9 +1733,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..sort((a, b) => b.compareTo(a));
 
     if (keys.isEmpty) {
-      return Center(
-        child: Text(_isSyncing ? "Scanning SMS messages..." : "No transactions recorded."),
-      );
+      return Center(child: Text(_isSyncing ? 'Scanning SMS messages...' : 'No transactions recorded.'));
     }
 
     return ListView.builder(
@@ -1155,8 +1744,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final double spent = spentMap[key] ?? 0;
         final double invested = investedMap[key] ?? 0;
         final double credited = creditedMap[key] ?? 0;
-        final catEntries = (categoryMap[key]?.entries.toList() ?? [])
-          ..sort((a, b) => b.value.compareTo(a.value));
+        final List<MapEntry<String, double>> catEntries =
+            (categoryMap[key]?.entries.toList() ?? <MapEntry<String, double>>[])
+              ..sort((a, b) => b.value.compareTo(a.value));
 
         return Card(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1183,14 +1773,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          key,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
+                        Text(key, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.grey.shade600)),
                         const SizedBox(height: 8),
                         Row(
                           children: [
@@ -1198,21 +1781,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'SPENT',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: Colors.grey.shade600,
-                                      letterSpacing: 0.5,
-                                    ),
-                                  ),
+                                  Text('SPENT', style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5)),
                                   Text(
                                     CurrencyFormatter.format(spent, _currencyCode, decimals: 0),
-                                    style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.redAccent,
-                                    ),
+                                    style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: Colors.redAccent),
                                   ),
                                 ],
                               ),
@@ -1221,21 +1793,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'INVESTED',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: Colors.grey.shade600,
-                                      letterSpacing: 0.5,
-                                    ),
-                                  ),
+                                  Text('INVESTED', style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5)),
                                   Text(
                                     CurrencyFormatter.format(invested, _currencyCode, decimals: 0),
-                                    style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.green,
-                                    ),
+                                    style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: Colors.green),
                                   ),
                                 ],
                               ),
@@ -1257,11 +1818,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                                 child: Text(
                                   '${entry.key}: ${CurrencyFormatter.format(entry.value, _currencyCode, decimals: 0)}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
                                 ),
                               );
                             }).toList(),
@@ -1271,11 +1828,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           const SizedBox(height: 8),
                           Text(
                             'Credited: + ${CurrencyFormatter.format(credited, _currencyCode, decimals: 0)}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.teal.shade700,
-                              fontWeight: FontWeight.w500,
-                            ),
+                            style: TextStyle(fontSize: 12, color: Colors.teal.shade700, fontWeight: FontWeight.w500),
                           ),
                         ],
                       ],
@@ -1293,46 +1846,62 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildTransactions() {
     if (_expenses.isEmpty) {
-      return Center(
-        child: Text(_isSyncing ? "Scanning SMS messages..." : "No transactions recorded."),
-      );
+      return Center(child: Text(_isSyncing ? 'Scanning SMS messages...' : 'No transactions recorded.'));
     }
 
+    final List<Expense> displayed = filterExpensesByType(_expenses, _txTypeFilter);
     final Trip? activeTrip = _activeTrip;
-    final Set<int> activeExcluded =
-        activeTrip?.id != null ? (_tripExclusions[activeTrip!.id!] ?? <int>{}) : <int>{};
+    final Set<int> activeExcluded = (activeTrip != null && activeTrip.id != null)
+        ? (_tripExclusions[activeTrip.id!] ?? <int>{})
+        : <int>{};
 
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      itemCount: _expenses.length,
-      itemBuilder: (context, index) {
-        final item = _expenses[index];
-        final bool inActiveTrip =
-            activeTrip != null && activeTrip.id != null && item.id != null && activeTrip.containsDate(item.date);
-        final bool isExcluded = inActiveTrip && activeExcluded.contains(item.id!);
+    return Column(
+      children: [
+        TransactionTypeFilterBar(
+          allItems: _expenses,
+          selectedFilter: _txTypeFilter,
+          onChanged: (val) => setState(() => _txTypeFilter = val),
+        ),
+        Expanded(
+          child: displayed.isEmpty
+              ? Center(child: Text('No matching transactions.', style: TextStyle(color: Colors.grey.shade700)))
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: displayed.length,
+                  itemBuilder: (context, index) {
+                    final item = displayed[index];
+                    final bool inActiveTrip = activeTrip != null &&
+                        activeTrip.id != null &&
+                        item.id != null &&
+                        activeTrip.containsDate(item.date);
+                    final bool isExcluded = inActiveTrip && activeExcluded.contains(item.id!);
 
-        return ExpandableTransactionCard(
-          expense: item,
-          currencyCode: _currencyCode,
-          onToggleInvestment: () async {
-            await DBHelper.toggleInvestment(item.id!, item.isInvestment);
-            _reloadFromDb();
-          },
-          onToggleDuplicate: () async {
-            await DBHelper.toggleDuplicate(item.id!, item.isDuplicate);
-            _reloadFromDb();
-          },
-          showTripToggle: inActiveTrip,
-          tripName: activeTrip?.name,
-          isExcludedFromTrip: isExcluded,
-          onToggleTripExclusion: inActiveTrip
-              ? () async {
-                  await DBHelper.toggleTripExclusion(activeTrip.id!, item.id!, isExcluded);
-                  _reloadFromDb();
-                }
-              : null,
-        );
-      },
+                    return ExpandableTransactionCard(
+                      expense: item,
+                      currencyCode: _currencyCode,
+                      onChangeCategory: () => _handleChangeCategory(item),
+                      onToggleInvestment: () async {
+                        await DBHelper.toggleInvestment(item.id!, item.isInvestment);
+                        _reloadFromDb();
+                      },
+                      onToggleDuplicate: () async {
+                        await DBHelper.toggleDuplicate(item.id!, item.isDuplicate);
+                        _reloadFromDb();
+                      },
+                      showTripToggle: inActiveTrip,
+                      tripName: activeTrip?.name,
+                      isExcludedFromTrip: isExcluded,
+                      onToggleTripExclusion: inActiveTrip
+                          ? () async {
+                              await DBHelper.toggleTripExclusion(activeTrip!.id!, item.id!, isExcluded);
+                              _reloadFromDb();
+                            }
+                          : null,
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 
@@ -1341,7 +1910,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     double spent = 0;
     double invested = 0;
     int excludedCount = 0;
-    final Map<String, double> catTotals = {};
+    final CategoryTotalsMap catTotals = {};
 
     for (final e in _expenses) {
       if (!trip.containsDate(e.date) || e.isDuplicate == 1) continue;
@@ -1361,8 +1930,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final catEntries = catTotals.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    final String dateLabel =
-        trip.endDate != null ? '${trip.startDate} to ${trip.endDate}' : 'Started ${trip.startDate}';
+    final String dateLabel = trip.endDate != null ? '${trip.startDate} to ${trip.endDate}' : 'Started ${trip.startDate}';
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1373,10 +1941,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => TripDetailPage(
-                initialTrip: trip,
-                currencyCode: _currencyCode,
-              ),
+              builder: (_) => TripDetailPage(initialTrip: trip, currencyCode: _currencyCode),
             ),
           ).then((_) => _reloadFromDb());
         },
@@ -1411,21 +1976,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                                 child: const Text(
                                   'ACTIVE',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                                  style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
                                 ),
                               ),
                             ],
                           ],
                         ),
                         const SizedBox(height: 3),
-                        Text(
-                          dateLabel,
-                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                        ),
+                        Text(dateLabel, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                       ],
                     ),
                   ),
@@ -1439,21 +1997,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'TRIP SPENT',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: Colors.grey.shade700,
-                            letterSpacing: 0.5,
-                          ),
-                        ),
+                        Text('TRIP SPENT', style: TextStyle(fontSize: 10, color: Colors.grey.shade700, letterSpacing: 0.5)),
                         Text(
                           CurrencyFormatter.format(spent, _currencyCode, decimals: 0),
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.redAccent,
-                          ),
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.redAccent),
                         ),
                       ],
                     ),
@@ -1463,21 +2010,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'INVESTED',
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: Colors.grey.shade700,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
+                          Text('INVESTED', style: TextStyle(fontSize: 10, color: Colors.grey.shade700, letterSpacing: 0.5)),
                           Text(
                             CurrencyFormatter.format(invested, _currencyCode, decimals: 0),
-                            style: const TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.green,
-                            ),
+                            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: Colors.green),
                           ),
                         ],
                       ),
@@ -1499,11 +2035,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                       child: Text(
                         '${entry.key}: ${CurrencyFormatter.format(entry.value, _currencyCode, decimals: 0)}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: color,
-                        ),
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
                       ),
                     );
                   }).toList(),
@@ -1555,10 +2087,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'No active trip',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
+                  const Text('No active trip', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 4),
                   Text(
                     'Start a trip to group all spends during your travel dates and exclude unrelated bills.',
@@ -1582,12 +2111,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
             child: Text(
               'PAST TRIPS',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.7,
-                color: Colors.grey.shade600,
-              ),
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.7, color: Colors.grey.shade600),
             ),
           ),
           ...pastTrips.map((t) => _buildTripSummaryCard(t, isActiveCard: false)),
@@ -1600,26 +2124,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Offline expense tracker'),
+        title: const Text('Offline expense tracker', style: TextStyle(fontSize: 18), overflow: TextOverflow.ellipsis),
         actions: [
           if (_isSyncing)
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Center(
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: Center(child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))),
             ),
           TextButton.icon(
             onPressed: _openCurrencySheet,
-            icon: const Icon(Icons.currency_exchange, size: 18),
-            label: Text(
-              _currencyCode,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
+            icon: const Icon(Icons.currency_exchange, size: 17),
+            label: Text(_currencyCode, style: const TextStyle(fontWeight: FontWeight.bold)),
           ),
           IconButton(
             icon: Icon(
@@ -1628,6 +2143,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
             tooltip: 'Report Schedule Settings',
             onPressed: _openReportSettingsSheet,
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More options',
+            onSelected: (value) {
+              if (value == 'categories') {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ManageCategoriesPage()),
+                ).then((_) => _reloadFromDb());
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem<String>(
+                value: 'categories',
+                child: Row(
+                  children: [
+                    Icon(Icons.category_outlined, size: 20),
+                    SizedBox(width: 10),
+                    Text('Manage categories'),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1701,9 +2239,7 @@ class _StartTripDialogState extends State<_StartTripDialog> {
               final DateTime now = DateTime.now();
               final DateTime first = DateTime(2020);
               final DateTime last = now.add(const Duration(days: 365));
-              final DateTime initial = _startDate.isBefore(first)
-                  ? first
-                  : (_startDate.isAfter(last) ? last : _startDate);
+              final DateTime initial = _startDate.isBefore(first) ? first : (_startDate.isAfter(last) ? last : _startDate);
               final DateTime? picked = await showDatePicker(
                 context: context,
                 initialDate: initial,
@@ -1726,21 +2262,12 @@ class _StartTripDialogState extends State<_StartTripDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Start date',
-                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                        ),
-                        Text(
-                          startStr,
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                        ),
+                        Text('Start date', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                        Text(startStr, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                       ],
                     ),
                   ),
-                  Text(
-                    'Change',
-                    style: TextStyle(fontSize: 13, color: Colors.teal.shade700),
-                  ),
+                  Text('Change', style: TextStyle(fontSize: 13, color: Colors.teal.shade700)),
                 ],
               ),
             ),
@@ -1748,10 +2275,7 @@ class _StartTripDialogState extends State<_StartTripDialog> {
         ],
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () {
             final String name = _nameController.text.trim();
@@ -1808,9 +2332,7 @@ class _EndTripDialogState extends State<_EndTripDialog> {
             onTap: () async {
               final DateTime last = DateTime.now().add(const Duration(days: 365));
               final DateTime safeLast = last.isBefore(_firstDate) ? _firstDate : last;
-              final DateTime safeInitial = _endDate.isBefore(_firstDate)
-                  ? _firstDate
-                  : (_endDate.isAfter(safeLast) ? safeLast : _endDate);
+              final DateTime safeInitial = _endDate.isBefore(_firstDate) ? _firstDate : (_endDate.isAfter(safeLast) ? safeLast : _endDate);
               final DateTime? picked = await showDatePicker(
                 context: context,
                 initialDate: safeInitial,
@@ -1833,21 +2355,12 @@ class _EndTripDialogState extends State<_EndTripDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'End date',
-                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                        ),
-                        Text(
-                          endStr,
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                        ),
+                        Text('End date', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                        Text(endStr, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                       ],
                     ),
                   ),
-                  Text(
-                    'Change',
-                    style: TextStyle(fontSize: 13, color: Colors.teal.shade700),
-                  ),
+                  Text('Change', style: TextStyle(fontSize: 13, color: Colors.teal.shade700)),
                 ],
               ),
             ),
@@ -1855,14 +2368,8 @@ class _EndTripDialogState extends State<_EndTripDialog> {
         ],
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, endStr),
-          child: const Text('End Trip'),
-        ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, endStr), child: const Text('End Trip')),
       ],
     );
   }
@@ -1893,7 +2400,7 @@ class CategoryBreakdownCard extends StatelessWidget {
     double totalCredited = 0;
     double excludedAmount = 0;
     int excludedCount = 0;
-    final Map<String, double> categoryTotals = {};
+    final CategoryTotalsMap categoryTotals = {};
 
     for (final e in expenses) {
       if (e.isDuplicate == 1) continue;
@@ -1913,8 +2420,7 @@ class CategoryBreakdownCard extends StatelessWidget {
       }
     }
 
-    final catEntries = categoryTotals.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+    final catEntries = categoryTotals.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
 
     return Card(
       margin: const EdgeInsets.fromLTRB(10, 8, 10, 6),
@@ -1929,17 +2435,10 @@ class CategoryBreakdownCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'SPENT',
-                        style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5),
-                      ),
+                      Text('SPENT', style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5)),
                       Text(
                         CurrencyFormatter.format(totalSpent, currencyCode, decimals: 0),
-                        style: const TextStyle(
-                          fontSize: 21,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.redAccent,
-                        ),
+                        style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: Colors.redAccent),
                       ),
                     ],
                   ),
@@ -1948,17 +2447,10 @@ class CategoryBreakdownCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'INVESTED',
-                        style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5),
-                      ),
+                      Text('INVESTED', style: TextStyle(fontSize: 10, color: Colors.grey.shade600, letterSpacing: 0.5)),
                       Text(
                         CurrencyFormatter.format(totalInvested, currencyCode, decimals: 0),
-                        style: const TextStyle(
-                          fontSize: 21,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.green,
-                        ),
+                        style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: Colors.green),
                       ),
                     ],
                   ),
@@ -1989,30 +2481,17 @@ class CategoryBreakdownCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    heading,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                  ),
+                  Text(heading, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                   if (selectedCategory != null)
                     InkWell(
                       onTap: () => onSelectCategory(null),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                        child: Text(
-                          'Show all',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.teal.shade700,
-                          ),
-                        ),
+                        child: Text('Show all', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal.shade700)),
                       ),
                     )
                   else
-                    Text(
-                      'Tap to filter',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                    ),
+                    Text('Tap to filter', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -2036,30 +2515,14 @@ class CategoryBreakdownCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                            ),
+                            Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                entry.key,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                ),
-                              ),
+                              child: Text(entry.key, style: TextStyle(fontSize: 13, fontWeight: isSelected ? FontWeight.bold : FontWeight.w500)),
                             ),
-                            Text(
-                              '$pct%',
-                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                            ),
+                            Text('$pct%', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
                             const SizedBox(width: 8),
-                            Text(
-                              CurrencyFormatter.format(entry.value, currencyCode, decimals: 0),
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                            ),
+                            Text(CurrencyFormatter.format(entry.value, currencyCode, decimals: 0), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -2104,6 +2567,7 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
   Trip? _activeTrip;
   Set<int> _activeTripExcluded = <int>{};
   String? _selectedCategory;
+  String _typeFilter = 'all';
   bool _isLoading = true;
 
   @override
@@ -2113,52 +2577,78 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
   }
 
   Future<void> _loadFiltered() async {
+    await DBHelper.getCategories();
     final all = await DBHelper.getExpenses();
     final activeTrip = await DBHelper.getActiveTrip();
-    final excluded = activeTrip?.id != null
-        ? await DBHelper.getTripExcludedIds(activeTrip!.id!)
+    final excluded = (activeTrip != null && activeTrip.id != null)
+        ? await DBHelper.getTripExcludedIds(activeTrip.id!)
         : <int>{};
 
     if (!mounted) return;
     setState(() {
-      _filtered = all
-          .where((e) => (widget.isMonthly ? e.month : e.date) == widget.filterKey)
-          .toList();
+      _filtered = all.where((e) => (widget.isMonthly ? e.month : e.date) == widget.filterKey).toList();
       _activeTrip = activeTrip;
       _activeTripExcluded = excluded;
       _isLoading = false;
     });
   }
 
+  Future<void> _handleChangeCategory(Expense item) async {
+    if (item.id == null) return;
+    final String? chosen = await showCategoryPickerSheet(context, item);
+    if (chosen == null) return;
+    await DBHelper.updateCategory(item.id!, chosen, item.type);
+    await _loadFiltered();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final List<Expense> byType = filterExpensesByType(_filtered, _typeFilter);
     final List<Expense> displayed = _selectedCategory == null
-        ? _filtered
-        : _filtered
+        ? byType
+        : byType
             .where((e) => e.isDuplicate == 0 && e.type == 'debit' && e.isInvestment == 0 && e.displayCategory == _selectedCategory)
             .toList();
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.filterKey),
-      ),
+      appBar: AppBar(title: Text(widget.filterKey)),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _filtered.isEmpty
               ? const Center(child: Text('No transactions found.'))
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 12),
-                  itemCount: displayed.length + 1,
+                  itemCount: displayed.isEmpty ? 3 : displayed.length + 2,
                   itemBuilder: (context, index) {
                     if (index == 0) {
                       return CategoryBreakdownCard(
                         expenses: _filtered,
                         currencyCode: widget.currencyCode,
                         selectedCategory: _selectedCategory,
-                        onSelectCategory: (cat) => setState(() => _selectedCategory = cat),
+                        onSelectCategory: (cat) => setState(() {
+                          _selectedCategory = cat;
+                          _typeFilter = cat == null ? 'all' : 'spend';
+                        }),
                       );
                     }
-                    final item = displayed[index - 1];
+                    if (index == 1) {
+                      return TransactionTypeFilterBar(
+                        allItems: _filtered,
+                        selectedFilter: _typeFilter,
+                        onChanged: (val) => setState(() {
+                          _typeFilter = val;
+                          if (val != 'spend') _selectedCategory = null;
+                        }),
+                      );
+                    }
+                    if (displayed.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Center(child: Text('No matching transactions.', style: TextStyle(color: Colors.grey.shade700))),
+                      );
+                    }
+
+                    final item = displayed[index - 2];
                     final Trip? activeTrip = _activeTrip;
                     final bool inActiveTrip = activeTrip != null &&
                         activeTrip.id != null &&
@@ -2169,6 +2659,7 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
                     return ExpandableTransactionCard(
                       expense: item,
                       currencyCode: widget.currencyCode,
+                      onChangeCategory: () => _handleChangeCategory(item),
                       onToggleInvestment: () async {
                         await DBHelper.toggleInvestment(item.id!, item.isInvestment);
                         _loadFiltered();
@@ -2182,8 +2673,7 @@ class _FilteredTransactionsPageState extends State<FilteredTransactionsPage> {
                       isExcludedFromTrip: isExcluded,
                       onToggleTripExclusion: inActiveTrip
                           ? () async {
-                              await DBHelper.toggleTripExclusion(
-                                  activeTrip.id!, item.id!, isExcluded);
+                              await DBHelper.toggleTripExclusion(activeTrip!.id!, item.id!, isExcluded);
                               _loadFiltered();
                             }
                           : null,
@@ -2198,11 +2688,7 @@ class TripDetailPage extends StatefulWidget {
   final Trip initialTrip;
   final String currencyCode;
 
-  const TripDetailPage({
-    super.key,
-    required this.initialTrip,
-    required this.currencyCode,
-  });
+  const TripDetailPage({super.key, required this.initialTrip, required this.currencyCode});
 
   @override
   State<TripDetailPage> createState() => _TripDetailPageState();
@@ -2213,6 +2699,7 @@ class _TripDetailPageState extends State<TripDetailPage> {
   List<Expense> _tripExpenses = [];
   Set<int> _excludedIds = <int>{};
   String? _selectedCategory;
+  String _typeFilter = 'all';
   bool _isLoading = true;
 
   @override
@@ -2223,10 +2710,9 @@ class _TripDetailPageState extends State<TripDetailPage> {
   }
 
   Future<void> _loadTripData() async {
+    await DBHelper.getCategories();
     final all = await DBHelper.getExpenses();
-    final excluded = _trip.id != null
-        ? await DBHelper.getTripExcludedIds(_trip.id!)
-        : <int>{};
+    final excluded = _trip.id != null ? await DBHelper.getTripExcludedIds(_trip.id!) : <int>{};
 
     if (!mounted) return;
     setState(() {
@@ -2236,23 +2722,22 @@ class _TripDetailPageState extends State<TripDetailPage> {
     });
   }
 
+  Future<void> _handleChangeCategory(Expense item) async {
+    if (item.id == null) return;
+    final String? chosen = await showCategoryPickerSheet(context, item);
+    if (chosen == null) return;
+    await DBHelper.updateCategory(item.id!, chosen, item.type);
+    await _loadTripData();
+  }
+
   Future<void> _endTrip() async {
     if (_trip.id == null) return;
-    final String? endDate = await showDialog<String>(
-      context: context,
-      builder: (_) => _EndTripDialog(trip: _trip),
-    );
+    final String? endDate = await showDialog<String>(context: context, builder: (_) => _EndTripDialog(trip: _trip));
     if (endDate == null) return;
     await DBHelper.endTrip(_trip.id!, endDate);
     if (!mounted) return;
     setState(() {
-      _trip = Trip(
-        id: _trip.id,
-        name: _trip.name,
-        startDate: _trip.startDate,
-        endDate: endDate,
-        isActive: 0,
-      );
+      _trip = Trip(id: _trip.id, name: _trip.name, startDate: _trip.startDate, endDate: endDate, isActive: 0);
     });
     await _loadTripData();
   }
@@ -2263,14 +2748,9 @@ class _TripDetailPageState extends State<TripDetailPage> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('Delete "${_trip.name}"?'),
-        content: const Text(
-          'This removes the trip record and its exclusions. Your underlying transactions will not be deleted.',
-        ),
+        content: const Text('This removes the trip record and its exclusions. Your underlying transactions will not be deleted.'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -2287,9 +2767,10 @@ class _TripDetailPageState extends State<TripDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    final List<Expense> byType = filterExpensesByType(_tripExpenses, _typeFilter);
     final List<Expense> displayed = _selectedCategory == null
-        ? _tripExpenses
-        : _tripExpenses
+        ? byType
+        : byType
             .where((e) =>
                 e.isDuplicate == 0 &&
                 e.type == 'debit' &&
@@ -2308,10 +2789,7 @@ class _TripDetailPageState extends State<TripDetailPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(_trip.name, style: const TextStyle(fontSize: 18)),
-            Text(
-              subtitle,
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
-            ),
+            Text(subtitle, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
           ],
         ),
         actions: [
@@ -2321,27 +2799,36 @@ class _TripDetailPageState extends State<TripDetailPage> {
               icon: const Icon(Icons.flag_outlined, size: 18, color: Colors.redAccent),
               label: const Text('End', style: TextStyle(color: Colors.redAccent)),
             ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            tooltip: 'Delete Trip',
-            onPressed: _deleteTrip,
-          ),
+          IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Delete Trip', onPressed: _deleteTrip),
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : ListView.builder(
               padding: const EdgeInsets.only(bottom: 16),
-              itemCount: displayed.isEmpty ? 2 : displayed.length + 1,
+              itemCount: displayed.isEmpty ? 3 : displayed.length + 2,
               itemBuilder: (context, index) {
                 if (index == 0) {
                   return CategoryBreakdownCard(
                     expenses: _tripExpenses,
                     currencyCode: widget.currencyCode,
                     selectedCategory: _selectedCategory,
-                    onSelectCategory: (cat) => setState(() => _selectedCategory = cat),
+                    onSelectCategory: (cat) => setState(() {
+                      _selectedCategory = cat;
+                      _typeFilter = cat == null ? 'all' : 'spend';
+                    }),
                     excludedExpenseIds: _excludedIds,
                     heading: 'Trip Spend by Category',
+                  );
+                }
+                if (index == 1) {
+                  return TransactionTypeFilterBar(
+                    allItems: _tripExpenses,
+                    selectedFilter: _typeFilter,
+                    onChanged: (val) => setState(() {
+                      _typeFilter = val;
+                      if (val != 'spend') _selectedCategory = null;
+                    }),
                   );
                 }
                 if (displayed.isEmpty) {
@@ -2351,18 +2838,20 @@ class _TripDetailPageState extends State<TripDetailPage> {
                       child: Text(
                         _tripExpenses.isEmpty
                             ? 'No transactions found in these trip dates yet.'
-                            : 'No trip transactions in $_selectedCategory.',
+                            : 'No matching trip transactions.',
                         style: TextStyle(color: Colors.grey.shade700),
                       ),
                     ),
                   );
                 }
-                final item = displayed[index - 1];
+
+                final item = displayed[index - 2];
                 final bool isExcluded = item.id != null && _excludedIds.contains(item.id!);
 
                 return ExpandableTransactionCard(
                   expense: item,
                   currencyCode: widget.currencyCode,
+                  onChangeCategory: () => _handleChangeCategory(item),
                   onToggleInvestment: () async {
                     await DBHelper.toggleInvestment(item.id!, item.isInvestment);
                     _loadTripData();
@@ -2391,6 +2880,7 @@ class _TripDetailPageState extends State<TripDetailPage> {
 class ExpandableTransactionCard extends StatefulWidget {
   final Expense expense;
   final String currencyCode;
+  final VoidCallback? onChangeCategory;
   final VoidCallback onToggleInvestment;
   final VoidCallback onToggleDuplicate;
   final bool showTripToggle;
@@ -2403,6 +2893,7 @@ class ExpandableTransactionCard extends StatefulWidget {
     super.key,
     required this.expense,
     required this.currencyCode,
+    this.onChangeCategory,
     required this.onToggleInvestment,
     required this.onToggleDuplicate,
     this.showTripToggle = false,
@@ -2425,10 +2916,10 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
     final bool isCredit = e.type == 'credit';
     final bool isDup = e.isDuplicate == 1;
     final bool dimCard = isDup || (widget.dimWhenTripExcluded && widget.isExcludedFromTrip);
-    final Color amountColor =
-        dimCard ? Colors.grey : (isCredit ? Colors.green.shade700 : Colors.redAccent);
+    final Color amountColor = dimCard ? Colors.grey : (isCredit ? Colors.green.shade700 : Colors.redAccent);
     final String sign = isCredit ? '+' : '-';
-    final Color catColor = dimCard ? Colors.grey : CategoryUtils.colorFor(e.displayCategory);
+    final String shownCategory = isCredit ? e.category : e.displayCategory;
+    final Color catColor = dimCard ? Colors.grey : CategoryUtils.colorFor(shownCategory);
     final String formattedAmount = CurrencyFormatter.format(e.amount, widget.currencyCode);
 
     return Card(
@@ -2464,34 +2955,14 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                             ),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: amountColor.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                isCredit ? 'CREDIT' : 'DEBIT',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: amountColor,
-                                ),
-                              ),
+                              decoration: BoxDecoration(color: amountColor.withOpacity(0.12), borderRadius: BorderRadius.circular(4)),
+                              child: Text(isCredit ? 'CREDIT' : 'DEBIT', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: amountColor)),
                             ),
                             if (isDup)
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.orange.withOpacity(0.18),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  'DUPLICATE',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.orange.shade900,
-                                  ),
-                                ),
+                                decoration: BoxDecoration(color: Colors.orange.withOpacity(0.18), borderRadius: BorderRadius.circular(4)),
+                                child: Text('DUPLICATE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange.shade900)),
                               ),
                           ],
                         ),
@@ -2501,25 +2972,29 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: catColor.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                e.displayCategory,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: catColor,
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: widget.onChangeCategory,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: catColor.withOpacity(0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: catColor.withOpacity(0.35), width: 0.7),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(shownCategory, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: catColor)),
+                                    if (widget.onChangeCategory != null) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(Icons.edit, size: 11, color: catColor),
+                                    ],
+                                  ],
                                 ),
                               ),
                             ),
-                            Text(
-                              e.date,
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                            ),
+                            Text(e.date, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
                             if (widget.showTripToggle && !isDup && widget.onToggleTripExclusion != null)
                               InkWell(
                                 borderRadius: BorderRadius.circular(12),
@@ -2527,9 +3002,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: widget.isExcludedFromTrip
-                                        ? Colors.grey.withOpacity(0.2)
-                                        : Colors.teal.withOpacity(0.12),
+                                    color: widget.isExcludedFromTrip ? Colors.grey.withOpacity(0.2) : Colors.teal.withOpacity(0.12),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Row(
@@ -2538,9 +3011,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                                       Icon(
                                         widget.isExcludedFromTrip ? Icons.block : Icons.luggage,
                                         size: 11,
-                                        color: widget.isExcludedFromTrip
-                                            ? Colors.grey.shade800
-                                            : Colors.teal.shade800,
+                                        color: widget.isExcludedFromTrip ? Colors.grey.shade800 : Colors.teal.shade800,
                                       ),
                                       const SizedBox(width: 3),
                                       Text(
@@ -2548,20 +3019,14 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
-                                          color: widget.isExcludedFromTrip
-                                              ? Colors.grey.shade800
-                                              : Colors.teal.shade800,
+                                          color: widget.isExcludedFromTrip ? Colors.grey.shade800 : Colors.teal.shade800,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
-                            Icon(
-                              _expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                              size: 16,
-                              color: Colors.grey.shade500,
-                            ),
+                            Icon(_expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down, size: 16, color: Colors.grey.shade500),
                           ],
                         ),
                       ],
@@ -2577,9 +3042,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                             decoration: BoxDecoration(
-                              color: e.isInvestment == 1
-                                  ? Colors.green.withOpacity(0.12)
-                                  : Colors.grey.withOpacity(0.1),
+                              color: e.isInvestment == 1 ? Colors.green.withOpacity(0.12) : Colors.grey.withOpacity(0.1),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Column(
@@ -2591,10 +3054,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                                   size: 18,
                                 ),
                                 const SizedBox(height: 2),
-                                Text(
-                                  e.isInvestment == 1 ? 'Invest' : 'Spend',
-                                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
-                                ),
+                                Text(e.isInvestment == 1 ? 'Invest' : 'Spend', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
                               ],
                             ),
                           ),
@@ -2607,28 +3067,15 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                           decoration: BoxDecoration(
-                            color: isDup
-                                ? Colors.orange.withOpacity(0.2)
-                                : Colors.grey.withOpacity(0.1),
+                            color: isDup ? Colors.orange.withOpacity(0.2) : Colors.grey.withOpacity(0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
-                                Icons.content_copy,
-                                color: isDup ? Colors.orange.shade900 : Colors.grey.shade700,
-                                size: 18,
-                              ),
+                              Icon(Icons.content_copy, color: isDup ? Colors.orange.shade900 : Colors.grey.shade700, size: 18),
                               const SizedBox(height: 2),
-                              Text(
-                                'Dup',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: isDup ? Colors.orange.shade900 : Colors.black87,
-                                ),
-                              ),
+                              Text('Dup', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: isDup ? Colors.orange.shade900 : Colors.black87)),
                             ],
                           ),
                         ),
@@ -2646,10 +3093,7 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                     color: dimCard ? Colors.white70 : Colors.grey.shade100,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Text(
-                    e.body,
-                    style: const TextStyle(fontSize: 13, height: 1.4),
-                  ),
+                  child: Text(e.body, style: const TextStyle(fontSize: 13, height: 1.4)),
                 ),
                 if (widget.showTripToggle && !isDup && widget.onToggleTripExclusion != null) ...[
                   const SizedBox(height: 6),
@@ -2657,15 +3101,8 @@ class _ExpandableTransactionCardState extends State<ExpandableTransactionCard> {
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
                       onPressed: widget.onToggleTripExclusion,
-                      icon: Icon(
-                        widget.isExcludedFromTrip ? Icons.add_circle_outline : Icons.block,
-                        size: 16,
-                      ),
-                      label: Text(
-                        widget.isExcludedFromTrip
-                            ? 'Include in ${widget.tripName ?? 'trip'}'
-                            : 'Not part of ${widget.tripName ?? 'trip'}',
-                      ),
+                      icon: Icon(widget.isExcludedFromTrip ? Icons.add_circle_outline : Icons.block, size: 16),
+                      label: Text(widget.isExcludedFromTrip ? 'Include in ${widget.tripName ?? 'trip'}' : 'Not part of ${widget.tripName ?? 'trip'}'),
                     ),
                   ),
                 ],
