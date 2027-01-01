@@ -1,3 +1,4 @@
+typedef TripExclusionsMap = Map<int, Set<int>>;
 import 'package:flutter/material.dart';
 import 'package:flutter_sms_inbox/flutter_sms_inbox.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -716,7 +717,7 @@ class DBHelper {
     return maps.map((r) => r['expenseId'] as int).toSet();
   }
 
-  static Future>> getAllTripExclusions() async {
+  static Future<TripExclusionsMap> getAllTripExclusions() async {
     final dbClient = await db;
     final maps = await dbClient.query('trip_exclusions');
     final Map<int, Set<int>> result = {};
@@ -858,7 +859,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openStartTripDialog() async {
-    final result = await showDialog>(
+    final Map<String, String>? result = await showDialog(
       context: context,
       builder: (_) => const _StartTripDialog(),
     );
